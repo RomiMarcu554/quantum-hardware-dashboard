@@ -27,6 +27,11 @@ from lib_data import (
     DataManager, PLATFORMS, PLATFORM_COLORS, PLATFORM_SHORT, PARAM_GROUPS,
     SCORE_WARN, extract_numeric, get_score, format_authors_short,
     ensure_dirs, PENDING_DIR, PROCESSED_DIR, UPLOAD_DIR, INSTRUCTIONS_PATH, DATA_DIR,
+    ALGORITHMS, FLAG_INFO, SKILL_HARDWARE, SKILL_ALGO, deductions_text, first_number,
+    algorithm_group, EXACT_SIM_LIMIT, exact_simulation_status,
+    ALGO_INSTRUCTIONS_PATH, NO_ALGORITHM, ALGO_PLATFORMS, DATA_TYPES, ALGO_HW_COLS,
+    ALGO_PHOTONIC_COLS, ALGO_NOISE_UNITS, is_empty, parse_plain, noise_value,
+    runtime_hours, int_text, int_value,
 )
 from write_to_db_web import write_paper
 
@@ -106,15 +111,52 @@ def fit_ellipse_points(pts, n=60):
     return x, y, cx, cy
 
 
+# ─── Reliability score explanations (shared by all pages) ────────────────────
+
+def render_flag_legend():
+    with st.expander("ℹ️ How reliability scores work"):
+        st.markdown(
+            "Every value starts at **10**. Points are deducted for each flag that applies. "
+            "The numbers in parentheses after a value are "
+            "`(F1, F2, F3, F4, total)`, so `97% (0,-3,0,-1,6)` means F2 and F4 "
+            "were applied and the final score is 6."
+        )
+        st.table(pd.DataFrame(
+            [{'Flag': code, 'Points': pts, 'Name': title, 'Applied when…': desc}
+             for code, pts, title, desc in FLAG_INFO]
+        ).set_index('Flag'))
+        st.caption(f"Values scoring below {SCORE_WARN} are marked as low reliability. "
+                   "Missing values are left empty: either the paper did not report them, "
+                   "or no valid units or measurement protocol were given.")
+
+
+def render_score_breakdown(row, cols, key):
+    """Table of every scored value in one database row and what it was deducted for."""
+    rows = []
+    for c in cols:
+        v = row.get(c)
+        if not isinstance(v, str) or get_score(v) is None:
+            continue
+        rows.append({'Parameter': c, 'Value': v, 'Score': get_score(v),
+                     'Deducted for': deductions_text(v)})
+    if not rows:
+        st.info("This row has no scored values.")
+        return
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, key=key)
+
+
 # ─── Pages ────────────────────────────────────────────────────────────────────
 
 def page_overview(dm: DataManager):
     st.header("📊 Database Overview")
 
     cards = dm.stat_cards()
-    cols = st.columns(4)
+    cols = st.columns(len(cards))
     for col, (k, v) in zip(cols, cards.items()):
         col.metric(k, v)
+    st.caption("Counted across all databases — the four hardware databases and "
+               "Algorithms & Noise. A paper stored in more than one row or database is "
+               "counted once.")
 
     st.subheader("Best Reported Values (by Platform)")
     best = dm.best_values_by_platform()
@@ -170,6 +212,20 @@ def page_overview(dm: DataManager):
             "URL": st.column_config.LinkColumn("URL"),
         },
     )
+
+    # ── Reliability score breakdown ──────────────────────────────────────────
+    st.subheader("🔎 Reliability Score Breakdown")
+    st.caption("Pick a paper to see each of its values, its score, and what points were "
+               "deducted for.")
+    render_flag_legend()
+    labels = [f"{PLATFORM_SHORT.get(r.get('Platform'), r.get('Platform'))} · "
+              f"{str(r.get('Paper Title', ''))[:110]}" for _, r in df.iterrows()]
+    pick = st.selectbox("Paper", range(len(labels)), format_func=lambda i: labels[i],
+                        key='ov_breakdown_paper')
+    meta = {'Paper Title', 'Authors', 'Research Group / Institution', 'Journal', 'Year',
+            'URL', 'Platform'}
+    row = df.iloc[pick]
+    render_score_breakdown(row, [c for c in df.columns if c not in meta], key='ov_breakdown')
 
     # ── Parameter Glossary ────────────────────────────────────────────────────
     st.divider()
@@ -538,11 +594,405 @@ def page_tradeoff(dm: DataManager):
     st.plotly_chart(fig, use_container_width=True)
 
 
+# ─── Algorithms & Noise (second skill, ALGONOISE) ────────────────────────────
+
+ALGO_SYMBOLS = {'Shor': 'diamond', 'QAOA': 'circle', 'VQE': 'square', 'Grover': 'triangle-up',
+                'QPE': 'star', NO_ALGORITHM: 'x'}
+ALGO_GROUPS = ALGORITHMS + [NO_ALGORITHM]
+GENERIC_COLOR = '#757575'
+PROBLEM_SIZE_UNIT = {'Shor': 'bits', 'QAOA': 'nodes', 'QPE': 'bits', 'Grover': 'qubits',
+                     'VQE': 'qubits'}
+
+
+def _plat_color(p):
+    return PLATFORM_COLORS.get(p, GENERIC_COLOR)
+
+
+def _plat_short(p):
+    return PLATFORM_SHORT.get(p, p)
+
+
+def _join_unique(values):
+    out = []
+    for v in values:
+        s = '' if is_empty(v) else str(v)
+        if s and s not in out:
+            out.append(s)
+    return ', '.join(out)
+
+
+def _papers_table(sub):
+    """One row per paper (rows with the same title are merged)."""
+    rows = []
+    for _, g in sub.groupby('Paper Key', sort=False):
+        first = g.iloc[0]
+        qc = [int_value(v) for v in g.get('Physical Qubit Count', pd.Series(dtype=object))]
+        qc = [q for q in qc if q is not None]
+        rows.append({
+            'Platform': _join_unique(g['Platform']),
+            'Data Type': _join_unique(g['Data Type']),
+            'Algorithms': _join_unique(g['Algorithm']) or '—',
+            'Physical Qubit Count': int(max(qc)) if qc else None,
+            'Also in hardware DB': _join_unique(g['Hardware DB']),
+            'Year': first.get('Year'),
+            'Paper Title': first.get('Paper Title'),
+            'Journal': _join_unique(g['Journal']),
+            'URL': _join_unique(g['URL']),
+            '# Rows': len(g),
+        })
+    return pd.DataFrame(rows)
+
+
+def page_algorithms(dm: DataManager):
+    st.header("🧮 Algorithms & Noise")
+    st.caption("Papers on the five approved algorithms (Shor, QAOA, VQE, Grover, QPE): the "
+               "algorithm resources each paper reports, and the hardware noise of the device "
+               "or of the assumed hardware. Extracted with the ALGONOISE skill "
+               "(quantum-algo-eval) and scored with the same four reliability flags as the "
+               "hardware databases.")
+    render_flag_legend()
+    with st.expander("ℹ️ What the columns mean"):
+        st.markdown(
+            "| Column | Meaning |\n|---|---|\n"
+            "| Data Type | **Experimental** — measured on a real device · **Theoretical "
+            "estimate** — resources calculated under stated assumptions · **Simulation** — "
+            "algorithm performance simulated on a modelled platform |\n"
+            "| Platform | One of the four platforms; **Generic** = no specific platform "
+            "(theory/simulation only) |\n"
+            "| Physical Qubit Count | Size of the real device measured (Experimental only) |\n"
+            "| Problem Size | Shor / QPE → bits · QAOA → nodes · Grover / VQE → qubits |\n"
+            "| Logical Qubits Required | Error-corrected qubits the algorithm needs, as "
+            "calculated by the paper |\n"
+            "| Physical Qubits Required | Real qubits needed, including error-correction "
+            "overhead, as calculated by the paper |\n"
+            "| Runtime | How long the computation takes, in the paper's own unit |\n"
+            "| Hardware & noise | The same columns as the hardware databases (T₁, T₂, gate "
+            "fidelities and times, readout, transport) + Photon Loss, HOM Visibility and "
+            "Detector Efficiency for photonics. Scored values were measured; values without "
+            "a score in Theoretical estimate / Simulation rows are the paper's assumptions |\n\n"
+            "**One paper = one entry.** A paper that reports two algorithms has two rows in "
+            "the database, and a paper that is also in a hardware database keeps its hardware "
+            "values there. This page joins them by paper title: every count below is of "
+            "papers, and the hardware values of a linked paper are shown from its hardware "
+            "database (marked *linked*).\n\n"
+            f"**Exact classical simulation** is computed by the site: simulating *n* qubits "
+            f"exactly needs 2ⁿ × 16 bytes — about 18 petabytes at n = {EXACT_SIM_LIMIT}. "
+            f"A device with ≤ {EXACT_SIM_LIMIT} qubits can be reproduced exactly on a "
+            "classical computer."
+        )
+
+    df = dm.algo_merged()
+    if df.empty or 'Algorithm' not in df.columns:
+        st.info("No papers in the Algorithms & Noise database yet.")
+        return
+    df['Algorithm Group'] = df['Algorithm'].apply(algorithm_group)
+    df['Data Type'] = df['Data Type'].fillna('')
+    df['Experimental'] = df['Data Type'] == 'Experimental'
+
+    # ── Filters ──────────────────────────────────────────────────────────────
+    f1, f2, f3 = st.columns(3)
+    algos = f1.multiselect("Algorithms", ALGO_GROUPS, default=ALGO_GROUPS, key='al_algos')
+    plats = f2.multiselect("Platforms", ALGO_PLATFORMS, default=ALGO_PLATFORMS, key='al_plats')
+    types = f3.multiselect("Data type", DATA_TYPES, default=DATA_TYPES, key='al_types')
+    sub = df[df['Algorithm Group'].isin(algos) & df['Platform'].isin(plats)
+             & df['Data Type'].isin(types)]
+    if sub.empty:
+        st.info("No entries for this selection.")
+        return
+
+    c = st.columns(4)
+    c[0].metric("# Papers", sub['Paper Key'].nunique())
+    c[1].metric("# Algorithm Entries", int((sub['Algorithm Group'] != NO_ALGORITHM).sum()))
+    c[2].metric("Experimental Papers", sub.loc[sub['Experimental'], 'Paper Key'].nunique())
+    c[3].metric("Also in a Hardware DB", sub.loc[sub['Hardware DB'] != '', 'Paper Key'].nunique())
+
+    # ── Coverage matrix ──────────────────────────────────────────────────────
+    st.subheader("Coverage: Algorithm × Platform")
+    cov = sub.drop_duplicates(['Paper Key', 'Algorithm Group', 'Platform'])
+    matrix = pd.crosstab(cov['Algorithm Group'], cov['Platform']).reindex(
+        index=ALGO_GROUPS, columns=ALGO_PLATFORMS, fill_value=0)
+    fig = go.Figure(go.Heatmap(
+        z=matrix.values, x=[_plat_short(p) for p in ALGO_PLATFORMS], y=ALGO_GROUPS,
+        text=matrix.values, texttemplate="%{text}", colorscale='Blues', showscale=False,
+        hovertemplate="%{y} on %{x}: %{z} paper(s)<extra></extra>"))
+    fig.update_yaxes(autorange='reversed')
+    fig.update_layout(height=360, margin=dict(t=20, b=20))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption("Number of papers in each cell (follows the filters above). An empty cell means "
+               "nothing has been added yet, not that the algorithm cannot run on that platform.")
+
+    # ── Papers table (one row per paper) ─────────────────────────────────────
+    st.subheader("Papers")
+    papers = _papers_table(sub)
+    st.dataframe(papers, use_container_width=True, height=400, hide_index=True,
+                 column_config={"URL": st.column_config.LinkColumn("URL"),
+                                "Physical Qubit Count": st.column_config.NumberColumn(format="%d")})
+
+    # ── Paper details (all rows of one paper, merged) ────────────────────────
+    st.subheader("🔎 Paper Details")
+    st.caption("Everything recorded about one paper, from every row and database it appears in.")
+    titles = [str(t) for t in papers['Paper Title']]
+    pick = st.selectbox("Paper", titles, key='al_detail_paper')
+    key = sub[sub['Paper Title'].astype(str) == pick]['Paper Key'].iloc[0]
+    rows = sub[sub['Paper Key'] == key]
+    first = rows.iloc[0]
+    meta_cols = st.columns(4)
+    meta_cols[0].markdown(f"**Year**  \n{int_text(first.get('Year')) or '—'}")
+    meta_cols[1].markdown(f"**Platform**  \n{_join_unique(rows['Platform'])}")
+    meta_cols[2].markdown(f"**Journal**  \n{_join_unique(rows['Journal']) or '—'}")
+    hw_db = _join_unique(rows['Hardware DB'])
+    meta_cols[3].markdown(f"**Also in hardware DB**  \n{(hw_db + '.xlsx') if hw_db else 'No'}")
+    st.markdown(f"**Authors:** {first.get('Authors', '') if not is_empty(first.get('Authors')) else '—'}  \n"
+                f"**Institution:** {first.get('Research Group / Institution', '') if not is_empty(first.get('Research Group / Institution')) else '—'}")
+    url = _join_unique(rows['URL'])
+    if url:
+        st.markdown(f"**URL:** {url}")
+
+    st.markdown("**Algorithm resources**")
+    res = []
+    for _, r in rows.iterrows():
+        res.append({'Data Type': r.get('Data Type'),
+                    'Algorithm': r.get('Algorithm') if not is_empty(r.get('Algorithm')) else '—',
+                    'Problem Size': r.get('Problem Size') if not is_empty(r.get('Problem Size')) else '',
+                    'Physical Qubit Count': int_text(r.get('Physical Qubit Count')),
+                    'Logical Qubits Required': int_text(r.get('Logical Qubits Required')),
+                    'Physical Qubits Required': int_text(r.get('Physical Qubits Required')),
+                    'Runtime': r.get('Runtime') if not is_empty(r.get('Runtime')) else ''})
+    st.dataframe(pd.DataFrame(res), use_container_width=True, hide_index=True,
+                 key='al_detail_res')
+
+    st.markdown("**Hardware & noise**")
+    noise_rows, seen = [], set()
+    for _, r in rows.iterrows():
+        srcs = r.get('Value Source') or {}
+        for col in ALGO_HW_COLS + ALGO_PHOTONIC_COLS:
+            v = r.get(col)
+            if is_empty(v) or (r.get('Data Type'), col, str(v)) in seen:
+                continue
+            seen.add((r.get('Data Type'), col, str(v)))
+            sc = get_score(str(v))
+            noise_rows.append({
+                'Data Type': r.get('Data Type'), 'Parameter': col, 'Value': str(v),
+                'Score': sc,
+                'Kind': 'Measured' if sc is not None else 'Assumed by the paper (not scored)',
+                'Deducted for': deductions_text(str(v)),
+                'Source': srcs.get(col, 'Algorithms & Noise.xlsx'),
+            })
+    if noise_rows:
+        st.dataframe(pd.DataFrame(noise_rows), use_container_width=True, hide_index=True,
+                     key='al_detail_noise')
+    else:
+        st.info("No hardware or noise values recorded for this paper.")
+
+    # ── Scatter helper: color = platform, shape = algorithm, filled = experimental
+    def scatter(fig, data, xy_fn, hover_fn):
+        n = 0
+        for p in ALGO_PLATFORMS:
+            for g in ALGO_GROUPS:
+                for experimental in (True, False):
+                    pts = data[(data['Platform'] == p) & (data['Algorithm Group'] == g)
+                               & (data['Experimental'] == experimental)]
+                    xs, ys, hover = [], [], []
+                    for _, r in pts.iterrows():
+                        xy = xy_fn(r)
+                        if xy is None or None in xy:
+                            continue
+                        xs.append(xy[0])
+                        ys.append(xy[1])
+                        hover.append(hover_fn(r))
+                    if not xs:
+                        continue
+                    n += len(xs)
+                    color = hex_to_rgba(_plat_color(p), 1.0)
+                    fig.add_trace(go.Scatter(
+                        x=xs, y=ys, mode='markers',
+                        name=f"{_plat_short(p)} · {g}" + ("" if experimental else " (theory/sim)"),
+                        marker=dict(symbol=ALGO_SYMBOLS[g] + ("" if experimental else "-open"),
+                                    color=color, size=13,
+                                    line=dict(color='black' if experimental else color,
+                                              width=1.5)),
+                        customdata=hover,
+                        hovertemplate="%{customdata}<extra></extra>"))
+        return n
+
+    def base_hover(r):
+        return (f"<b>{textwrap.shorten(str(r.get('Paper Title', '')), 90)}</b><br>"
+                f"{r.get('Algorithm') if not is_empty(r.get('Algorithm')) else '—'} · "
+                f"{r.get('Data Type', '')} · {int_text(r.get('Year'))}")
+
+    def style(fig, xt, yt, log_y=False, log_x=False):
+        fig.update_xaxes(title=xt, gridcolor='#DDDDDD', griddash='dash',
+                         type='log' if log_x else None)
+        fig.update_yaxes(title=yt, gridcolor='#DDDDDD', griddash='dash',
+                         type='log' if log_y else None)
+        fig.update_layout(height=480, plot_bgcolor='#F9F9F9')
+
+    st.caption("In all charts below: color = platform, shape = algorithm. Filled markers were "
+               "measured on a real device (Experimental); hollow markers are theoretical "
+               "estimates or simulations.")
+
+    # ── Resource estimates ───────────────────────────────────────────────────
+    st.subheader("Resource Estimates")
+    st.caption("What the papers calculate an algorithm needs. Runtime is drawn in hours only "
+               "so papers share one axis; the database keeps each paper's own unit.")
+    RES_Y = {
+        'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
+        'Logical Qubits Required': lambda r: int_value(r.get('Logical Qubits Required')),
+        'Runtime (hours)': lambda r: runtime_hours(r.get('Runtime')),
+    }
+    RES_X = {
+        'Year': lambda r: first_number(r.get('Year')),
+        'Problem Size': lambda r: (parse_plain(r.get('Problem Size')) or (None,))[0],
+        'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
+    }
+    r1, r2 = st.columns(2)
+    y_label = r1.selectbox("Show", list(RES_Y), key='al_res_y')
+    x_label = r2.selectbox("Against", [x for x in RES_X if x != y_label], key='al_res_x')
+
+    def res_hover(r):
+        parts = [f"{c}: {int_text(r.get(c)) if 'Qubits' in c else r.get(c)}"
+                 for c in ('Problem Size', 'Logical Qubits Required',
+                           'Physical Qubits Required', 'Runtime')
+                 if not is_empty(r.get(c))]
+        return base_hover(r) + "<br>" + "<br>".join(parts)
+
+    fig = go.Figure()
+    if scatter(fig, sub, lambda r: (RES_X[x_label](r), RES_Y[y_label](r)), res_hover):
+        style(fig, x_label, y_label, log_y=True,
+              log_x=x_label in ('Physical Qubits Required', 'Problem Size'))
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("No entry reports both of these values.")
+
+    # ── Device size over time ────────────────────────────────────────────────
+    st.subheader("Device Size Over Time")
+    st.caption(f"Physical Qubit Count of the devices measured in Experimental papers. The "
+               f"dashed line is the exact classical simulation limit ({EXACT_SIM_LIMIT} qubits).")
+    dev = sub[sub['Experimental']].drop_duplicates(['Paper Key', 'Algorithm Group'])
+    fig = go.Figure()
+    if scatter(fig, dev,
+               lambda r: (first_number(r.get('Year')), int_value(r.get('Physical Qubit Count'))),
+               lambda r: base_hover(r) + f"<br>{int_text(r.get('Physical Qubit Count'))} qubits"
+                         f"<br>{exact_simulation_status(int_value(r.get('Physical Qubit Count')))}"):
+        years = [first_number(y) for y in dev['Year'] if first_number(y) is not None]
+        if years:
+            # a line trace, not add_hline: hline positions on a log axis are in log units
+            fig.add_trace(go.Scatter(
+                x=[min(years) - 1, max(years) + 1], y=[EXACT_SIM_LIMIT] * 2, mode='lines',
+                line=dict(color='#B23A3A', dash='dash'),
+                name=f'Exact classical simulation limit ({EXACT_SIM_LIMIT} qubits)',
+                hoverinfo='skip'))
+        style(fig, 'Year', 'Physical Qubit Count', log_y=True)
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("No Experimental entry reports both a year and a qubit count.")
+
+    # ── Problem size over time ───────────────────────────────────────────────
+    st.subheader("Problem Size Over Time")
+    present = [a for a in ALGORITHMS if a in set(sub['Algorithm Group'])]
+    if present:
+        algo = st.selectbox("Algorithm", present, key='al_ps_algo')
+        unit = PROBLEM_SIZE_UNIT[algo]
+        st.caption(f"{algo} problem size is measured in {unit}.")
+        fig = go.Figure()
+        ps = sub[sub['Algorithm Group'] == algo]
+        if scatter(fig, ps,
+                   lambda r: (first_number(r.get('Year')),
+                              (parse_plain(r.get('Problem Size')) or (None,))[0]),
+                   lambda r: base_hover(r) + f"<br>Problem Size: {r.get('Problem Size')}"):
+            style(fig, 'Year', f'Problem Size ({unit})', log_y=(algo == 'Shor'))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info(f"No {algo} entry reports a problem size.")
+
+    # ── Noise: algorithm papers vs. hardware papers ──────────────────────────
+    st.subheader("Hardware & Noise: Algorithm Papers vs. Hardware-Characterization Papers")
+    st.caption("For each platform: the values of devices in Algorithm & Noise papers (measured, "
+               "Experimental — including values linked from a hardware database), the hardware "
+               "values that Theoretical-estimate / Simulation papers assume, and the values in "
+               "the hardware-characterization databases. Each paper is counted once.")
+    noise_cols = [c for c in ALGO_HW_COLS + ALGO_PHOTONIC_COLS if c in sub.columns]
+    param = st.selectbox("Parameter", noise_cols,
+                         index=noise_cols.index('Two-Qubit Gate Fidelity')
+                         if 'Two-Qubit Gate Fidelity' in noise_cols else 0, key='al_noise_param')
+    unit = ALGO_NOISE_UNITS.get(param, '')
+    hw_plats = [p for p in plats if p in PLATFORMS]
+    # papers already in a hardware DB are drawn there, not twice
+    hw_vals = dm.get_param_values(hw_plats, PARAM_KW.get(param, param), unit) \
+        if unit in ('µs', '%') else {}
+    groups = {'Hardware-characterization papers': ([], [], '#90A4AE'),
+              'Algorithm papers (measured)': ([], [], '#FB8C00'),
+              'Algorithm papers (assumed)': ([], [], '#FFE0B2')}
+    for p in hw_plats:
+        for v in hw_vals.get(p, []):
+            groups['Hardware-characterization papers'][0].append(_plat_short(p))
+            groups['Hardware-characterization papers'][1].append(v)
+    one_per_paper = sub.drop_duplicates(['Paper Key', 'Data Type', 'Platform'])
+    for _, r in one_per_paper.iterrows():
+        v = noise_value(r.get(param), unit)
+        if v is None:
+            continue
+        measured = r['Experimental'] and get_score(str(r.get(param))) is not None
+        if r['Experimental'] and r.get('Hardware DB'):
+            continue  # same paper already counted in the hardware-database box
+        g = 'Algorithm papers (measured)' if measured else 'Algorithm papers (assumed)'
+        groups[g][0].append(_plat_short(r['Platform']))
+        groups[g][1].append(v)
+    if any(groups[g][1] for g in groups if g != 'Hardware-characterization papers'):
+        fig = go.Figure()
+        for name, (xs, ys, color) in groups.items():
+            if ys:
+                fig.add_trace(go.Box(x=xs, y=ys, name=name, marker_color=color,
+                                     boxpoints='all', jitter=0.3))
+        log_y = unit == 'µs'
+        fig.update_layout(boxmode='group', height=480, plot_bgcolor='#F9F9F9')
+        fig.update_yaxes(title=f"{param} ({unit})", gridcolor='#DDDDDD', griddash='dash',
+                         type='log' if log_y else None)
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info(f"No Algorithms & Noise entry reports {param} for this selection.")
+
+
+# Column name to look up in the hardware databases (Photonics.xlsx has a longer header)
+PARAM_KW = {'HOM Visibility': 'HOM Visibility', 'Detector Efficiency': 'Detector Efficiency'}
+
+
 # ─── Add Paper (PDF) — shared, writes only to the local web copy ────────────
 
-def build_prompt(pdf_path):
+PAPER_KINDS = {
+    'Hardware characterization (quantum-eval)': SKILL_HARDWARE,
+    'Algorithms & Noise (ALGONOISE)': SKILL_ALGO,
+    'Not sure — let Claude decide': None,
+}
+
+
+def build_prompt(pdf_path, skill):
+    if skill == SKILL_ALGO:
+        intro = (f"Please run the {SKILL_ALGO} skill (ALGONOISE — Algorithms & Noise) on this "
+                 f"paper. Follow {ALGO_INSTRUCTIONS_PATH.name} (latest version), read in full:\n")
+    elif skill == SKILL_HARDWARE:
+        intro = (f"Please run the {SKILL_HARDWARE} skill on this paper. Follow "
+                 f"{INSTRUCTIONS_PATH.name}, read in full:\n")
+    else:
+        intro = (
+            "This paper must be evaluated with ONE of two skills. First decide which one:\n"
+            f"- {SKILL_ALGO} (ALGONOISE, instructions: {ALGO_INSTRUCTIONS_PATH.name}): the "
+            "paper is about one of the five approved algorithms (Shor, QAOA, VQE, Grover, QPE) "
+            "— run on hardware, simulated, or with a resource estimate.\n"
+            f"- {SKILL_HARDWARE} (instructions: {INSTRUCTIONS_PATH.name}): the paper's main "
+            "result is characterizing the hardware itself (coherence times, gate or readout "
+            "fidelity, a new gate or readout scheme).\n"
+            "Tell me which skill you chose and why, then run it on this paper:\n"
+        )
+    skill_field = skill or "<the skill you used>"
+    per_row = ""
+    if skill != SKILL_HARDWARE:
+        per_row = (f"For {SKILL_ALGO}: save one file per row (one per algorithm and Data Type), "
+                   "named <platform>_<algorithm>_<short-title-slug>.json; put \"Data Type\", "
+                   "\"Algorithm\" and the other columns inside \"parameters\", exactly as in "
+                   "the instructions.\n")
     return (
-        f"Please run the quantum-eval skill on this paper:\n"
+        f"{intro}"
         f"@\"{pdf_path}\"\n\n"
         f"After extracting the parameters, do NOT write directly to any database — "
         f"the user wants to review the extracted values first.\n\n"
@@ -551,6 +1001,7 @@ def build_prompt(pdf_path):
         f"{PENDING_DIR}\n\n"
         f"Name the file <platform>_<short-title-slug>.json and use exactly this structure:\n"
         "{\n"
+        f'  "skill": "{skill_field}",\n'
         '  "platform": "<platform name>",\n'
         '  "paper_title": "<title>",\n'
         '  "authors": "<authors>",\n'
@@ -558,6 +1009,7 @@ def build_prompt(pdf_path):
         '  "year": <year as integer>,\n'
         '  "parameters": {"<column name>": "<value string>", ...}\n'
         "}\n"
+        f"{per_row}"
     )
 
 
@@ -596,14 +1048,38 @@ def page_add_paper(dm: DataManager):
         st.success(f"Saved: {uploaded.name}")
 
     if ss.get('current_pdf_path'):
-        st.subheader("Step 2 — Copy & Paste into Claude Code")
-        prompt = build_prompt(ss['current_pdf_path'])
+        st.subheader("Step 2 — What kind of paper is it?")
+        kind = st.radio("Paper type", list(PAPER_KINDS), key='paper_kind', horizontal=True)
+        st.caption(
+            f"**Hardware characterization** → `{SKILL_HARDWARE}`: the paper measures the hardware "
+            "itself (T₁/T₂, gate or readout fidelity, a new gate or readout scheme).  \n"
+            f"**Algorithms & Noise (ALGONOISE)** → `{SKILL_ALGO}`: the paper is about Shor, QAOA, "
+            "VQE, Grover or QPE — run on a device, simulated, or with a resource estimate. It "
+            "records the Data Type, the device's hardware & noise values, its qubit count and "
+            "the algorithm resources (problem size, qubits required, runtime).  \n"
+            "**Not sure**: Claude reads the paper, picks the skill, and tells you why."
+        )
+
+        chosen_skill = PAPER_KINDS[kind]
+        instr = [p for p, sk in ((INSTRUCTIONS_PATH, SKILL_HARDWARE),
+                                 (ALGO_INSTRUCTIONS_PATH, SKILL_ALGO))
+                 if p.exists() and chosen_skill in (sk, None)]
+        if instr:
+            st.markdown("**Skill instructions (latest version)** — give them to Claude Code "
+                        "together with the prompt:")
+            dl = st.columns(len(instr))
+            for col, path in zip(dl, instr):
+                col.download_button(f"⬇ {path.name}", path.read_bytes(), file_name=path.name,
+                                    mime='text/markdown', key=f'dl_{path.stem}')
+
+        st.subheader("Step 3 — Copy & Paste into Claude Code")
+        prompt = build_prompt(ss['current_pdf_path'], PAPER_KINDS[kind])
         st.code(prompt, language='text')
         st.caption("Click the copy icon in the top-right of the box above, "
                   "then paste into Claude Code and press Enter.")
 
-    # ── Step 3: load & review pending extraction ────────────────────────────
-    st.subheader("Step 3 — Load & Review Extracted Data")
+    # ── Step 4: load & review pending extraction ────────────────────────────
+    st.subheader("Step 4 — Load & Review Extracted Data")
     if st.button("🔍 Check for Extracted Data"):
         files = list_pending_files()
         ss['pending_files'] = [str(f) for f in files]
@@ -623,10 +1099,16 @@ def page_add_paper(dm: DataManager):
             data = None
 
         if data is not None:
+            skill = data.get('skill') if data.get('skill') in (SKILL_HARDWARE, SKILL_ALGO) \
+                else SKILL_HARDWARE
+            target = ("Algorithms & Noise database" if skill == SKILL_ALGO
+                      else "hardware database of the selected platform")
+            st.markdown(f"Extracted with **`{skill}`** → will be saved to the **{target}**.")
             st.markdown("**Review and edit before saving:**")
             c1, c2 = st.columns(2)
-            platform = c1.selectbox("Platform", PLATFORMS,
-                                    index=PLATFORMS.index(data.get('platform')) if data.get('platform') in PLATFORMS else 0,
+            plat_opts = ALGO_PLATFORMS if skill == SKILL_ALGO else PLATFORMS
+            platform = c1.selectbox("Platform", plat_opts,
+                                    index=plat_opts.index(data.get('platform')) if data.get('platform') in plat_opts else 0,
                                     key='rv_platform')
             year = c2.text_input("Year", str(data.get('year', '')), key='rv_year')
             title = st.text_input("Paper Title", data.get('paper_title', ''), key='rv_title')
@@ -637,17 +1119,21 @@ def page_add_paper(dm: DataManager):
             st.markdown("**Extracted Parameters** (edit values directly in the table):")
             params = data.get('parameters', {}) or {}
             param_df = pd.DataFrame(
-                [{'Parameter': k, 'Value': v, 'Score': get_score(str(v))} for k, v in params.items()]
+                [{'Parameter': k, 'Value': v, 'Score': get_score(str(v)),
+                  'Deducted for': deductions_text(str(v))} for k, v in params.items()]
             )
             edited = st.data_editor(
                 param_df, num_rows="dynamic", use_container_width=True, key='rv_params_editor',
                 column_config={
                     "Score": st.column_config.NumberColumn("Reliability Score", disabled=True),
+                    "Deducted for": st.column_config.TextColumn("Deducted for", disabled=True),
                 },
             )
+            render_flag_legend()
 
             if st.button("✅ Approve & Save to Database", type="primary"):
                 ss['review_payload'] = {
+                    'skill': skill,
                     'platform': platform,
                     'paper_title': title.strip(),
                     'authors': authors.strip(),
@@ -671,7 +1157,9 @@ def page_add_paper(dm: DataManager):
         for name, val in payload['parameters'].items():
             sc = get_score(str(val))
             flag = " ⚠ low score" if (sc is not None and sc < SCORE_WARN) else ""
-            st.markdown(f"- **{name}:** {val}{flag}")
+            why = deductions_text(str(val))
+            why = f" — *{why}*" if why and why != 'No deductions' else ""
+            st.markdown(f"- **{name}:** {val}{flag}{why}")
 
         cc1, cc2 = st.columns(2)
         if cc1.button("✅ Yes, these are correct"):
@@ -722,8 +1210,10 @@ def page_add_paper(dm: DataManager):
         st.divider()
         st.markdown(f"**Papers added this session ({len(ss['session_papers'])}):**")
         for sp in ss['session_papers']:
+            kind = ("Algorithms & Noise" if sp.get('skill') == SKILL_ALGO
+                    else "hardware characterization")
             st.markdown(f"- {sp.get('paper_title','(untitled)')} — "
-                       f"{sp.get('platform','')} — {sp.get('year','')}")
+                       f"{sp.get('platform','')} — {sp.get('year','')} — {kind}")
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
@@ -733,7 +1223,8 @@ def main():
     st.sidebar.caption("Web version — shared database, read by every visitor")
     page = st.sidebar.radio("Go to", [
         "Overview", "Parameter Explorer", "Technology Comparison",
-        "Roadmap Over Time", "Trade-off / Benchmark", "Add Paper (PDF)",
+        "Roadmap Over Time", "Trade-off / Benchmark", "Algorithms & Noise",
+        "Add Paper (PDF)",
     ])
     if st.sidebar.button("↺ Refresh data"):
         get_dm.clear()
@@ -746,6 +1237,7 @@ def main():
         "Technology Comparison": page_comparison,
         "Roadmap Over Time": page_roadmap,
         "Trade-off / Benchmark": page_tradeoff,
+        "Algorithms & Noise": page_algorithms,
         "Add Paper (PDF)": page_add_paper,
     }
     pages[page](dm)

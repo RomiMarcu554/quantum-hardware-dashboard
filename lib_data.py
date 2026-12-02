@@ -23,9 +23,56 @@ PENDING_DIR = BASE_DIR / "pending_review"
 PROCESSED_DIR = PENDING_DIR / "processed"
 UPLOAD_DIR = BASE_DIR / "uploaded_pdfs"
 INSTRUCTIONS_PATH = BASE_DIR / "quantum_eval_instructions.md"
+ALGO_INSTRUCTIONS_PATH = BASE_DIR / "quantum_algo_eval_instructions.md"
 
 PLATFORMS = ['Superconducting Circuits', 'Trapped Ions', 'Neutral Atoms', 'Photonics']
 FILE_MAP = {p: DATA_DIR / f"{p}.xlsx" for p in PLATFORMS}
+
+# The Algorithms & Noise database (second skill, ALGONOISE) lives in its own file,
+# separate from the four hardware databases, so nothing here changes what the
+# hardware pages read.
+ALGO_FILE = DATA_DIR / "Algorithms & Noise.xlsx"
+ALGORITHMS = ['Shor', 'QAOA', 'VQE', 'Grover', 'QPE']
+NO_ALGORITHM = 'No approved algorithm'
+ALGO_PLATFORMS = PLATFORMS + ['Generic']
+DATA_TYPES = ['Experimental', 'Theoretical estimate', 'Simulation']
+
+# Algorithms & Noise columns, by group
+ALGO_HW_COLS = ['T₁', 'T₂* (Ramsey)', 'T₂ (Hahn Echo)', 'T₂ (CPMG)',
+                'Single-Qubit Gate Fidelity', 'Single-Qubit Gate Time',
+                'Two-Qubit Gate Fidelity', 'Two-Qubit Gate Time',
+                'Readout Fidelity', 'Readout Time', 'Transport Time']
+ALGO_PHOTONIC_COLS = ['Photon Loss', 'HOM Visibility', 'Detector Efficiency']
+ALGO_QUBIT_COLS = ['Physical Qubit Count', 'Logical Qubits Required', 'Physical Qubits Required']
+ALGO_RESOURCE_COLS = ['Algorithm', 'Problem Size', 'Logical Qubits Required',
+                      'Physical Qubits Required', 'Runtime']
+# Display unit of every noise column (times are compared in µs, like the hardware pages)
+ALGO_NOISE_UNITS = {c: ('%' if ('Fidelity' in c) else 'µs') for c in ALGO_HW_COLS}
+# Same quantity under a different header in the hardware databases (Photonics.xlsx).
+# Photon Loss is NOT mapped: the hardware DB has a loss *rate*, a different quantity.
+HW_COLUMN_FOR = {'HOM Visibility': 'Photon Indistinguishability (HOM Visibility)'}
+ALGO_NOISE_UNITS.update({'Photon Loss': 'dB', 'HOM Visibility': '%', 'Detector Efficiency': '%'})
+
+# Skill that produced a pending-review JSON (files without a "skill" key come
+# from the original hardware skill).
+SKILL_HARDWARE = 'quantum-eval'
+SKILL_ALGO = 'quantum-algo-eval'
+
+# The four reliability flags — identical for both skills.
+FLAG_INFO = [
+    ('F1', -4, 'Undemonstrated scalability claim',
+     'The paper claims this result will hold at a larger qubit/photon count or in a '
+     'different architecture, without demonstrating it in the paper.'),
+    ('F2', -3, 'Raw vs. corrected unclear',
+     'Fidelity value: the paper does not say whether it is raw or corrected '
+     '(e.g. SPAM-corrected), or gives only a corrected value.'),
+    ('F3', -2, 'Design parameter, not a fitted one',
+     'The value was chosen/programmed by the experimenter (e.g. a pulse length), '
+     'not extracted from a fit to measured data.'),
+    ('F4', -1, 'Incidental mention',
+     'The value appears only as background context; characterizing it is not a '
+     'goal of the paper.'),
+]
 
 PLATFORM_COLORS = {
     'Superconducting Circuits': '#2196F3',
@@ -124,7 +171,146 @@ def extract_numeric(cell, as_unit=None):
 
 def get_score(cell):
     p = parse_cell(str(cell) if cell is not None else '')
-    return p[2] if p else None
+    if p:
+        return p[2]
+    # Scored cells that start with a label (e.g. "State fidelity: 0.87 (…)")
+    f = parse_flags(str(cell) if cell is not None else '')
+    return f[4] if f else None
+
+
+def parse_flags(cell):
+    """Returns (F1, F2, F3, F4, total) from a scored cell, or None."""
+    if not cell or not isinstance(cell, str):
+        return None
+    m = list(re.finditer(r'\((-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\)', cell))
+    if not m:
+        return None
+    return tuple(int(m[-1].group(i)) for i in range(1, 6))
+
+
+def explain_flags(cell):
+    """Plain-language list of the deductions in a scored cell.
+    Returns [] for a full score, None if the cell is not scored."""
+    f = parse_flags(cell)
+    if f is None:
+        return None
+    reasons = [f"{code} ({f[i]:+d}): {title}"
+               for i, (code, _, title, _) in enumerate(FLAG_INFO) if f[i] != 0]
+    if '[protocol inferred]' in cell:
+        reasons.append('Note: measurement protocol inferred from a figure')
+    return reasons
+
+
+def deductions_text(cell):
+    reasons = explain_flags(cell)
+    if reasons is None:
+        return ''
+    return '; '.join(reasons) if reasons else 'No deductions'
+
+
+def first_number(cell):
+    """First number in a plain-text cell (e.g. Qubit Count '5 (used in algorithm)')."""
+    if cell is None:
+        return None
+    m = re.search(r'\d+\.?\d*', str(cell))
+    return float(m.group(0)) if m else None
+
+
+# ─── Algorithms & Noise helpers ───────────────────────────────────────────────
+
+def norm_title(title):
+    """Key that identifies one paper across all databases (case, quotes, spaces
+    and punctuation ignored), so a paper stored in several rows or files is
+    counted and shown as ONE paper."""
+    if title is None or (isinstance(title, float) and np.isnan(title)):
+        return ''
+    s = str(title).lower().replace('’', "'").replace('‘', "'")
+    return re.sub(r'[^a-z0-9]', '', s)
+
+
+def is_empty(v):
+    return v is None or (isinstance(v, float) and np.isnan(v)) or str(v).strip() == ''
+
+
+def parse_plain(cell):
+    """Number + unit from any cell, scored or not: '25 µs' → (25.0, 'µs'),
+    '~12 hours' → (12.0, 'hours'), '99.5 ± 0.1% (0,0,0,0,10)' → (99.5, '%')."""
+    if is_empty(cell):
+        return None
+    s = re.sub(r'\((-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\)', '', str(cell)).strip()
+    s = s.lstrip('~<>≈').strip()
+    m = re.match(r'(\d+\.?\d*(?:[eE][+-]?\d+)?)\s*(?:±\s*\d+\.?\d*)?\s*(.*)$', s)
+    if not m:
+        return None
+    rest = m.group(2).strip()
+    unit = rest.split()[0] if rest else None
+    return float(m.group(1)), unit
+
+
+def noise_value(cell, display_unit):
+    """Numeric value of a noise cell in the column's display unit (µs / % / dB)."""
+    p = parse_plain(cell)
+    if p is None:
+        return None
+    v, unit = p
+    if display_unit == 'µs':
+        conv = {'ns': 1e-3, 'µs': 1.0, 'us': 1.0, 'ms': 1e3, 's': 1e6}
+        return v * conv[unit] if unit in conv else None
+    if display_unit == '%':
+        return v if unit == '%' else (v * 100 if v <= 1.0 else v)
+    return v
+
+
+RUNTIME_TO_HOURS = {'µs': 1 / 3.6e9, 'us': 1 / 3.6e9, 'ms': 1 / 3.6e6, 's': 1 / 3600,
+                    'hours': 1.0, 'hour': 1.0, 'days': 24.0, 'day': 24.0,
+                    'years': 8766.0, 'year': 8766.0}
+
+
+def runtime_hours(cell):
+    """Runtime cell → hours, only so different papers share one chart axis
+    (the database keeps the paper's own unit)."""
+    p = parse_plain(cell)
+    if p is None or p[1] not in RUNTIME_TO_HOURS:
+        return None
+    return p[0] * RUNTIME_TO_HOURS[p[1]]
+
+
+def int_text(v):
+    """Qubit-count cells are read by Excel as floats (49.0) — show them as 49."""
+    if is_empty(v):
+        return ''
+    try:
+        f = float(v)
+        return str(int(f)) if f.is_integer() else str(v)
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def int_value(v):
+    if is_empty(v):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return first_number(v)
+
+
+# Exact state-vector simulation of n qubits needs 2^n complex amplitudes
+# (16 bytes each): ~18 PB at n = 50, beyond the largest supercomputers.
+EXACT_SIM_LIMIT = 50
+
+
+def exact_simulation_status(qubits):
+    if qubits is None:
+        return ''
+    if qubits <= EXACT_SIM_LIMIT:
+        return f'Classically simulable (≤ {EXACT_SIM_LIMIT} qubits)'
+    return f'Beyond exact simulation (> {EXACT_SIM_LIMIT} qubits)'
+
+
+def algorithm_group(name):
+    s = '' if is_empty(name) else str(name).strip()
+    return s if s in ALGORITHMS else NO_ALGORITHM
 
 
 def format_authors_short(authors_str):
@@ -149,6 +335,18 @@ class DataManager:
 
     def reload(self):
         self.dfs = {}
+        self.algo_df = pd.DataFrame()
+        if ALGO_FILE.exists():
+            try:
+                df = pd.read_excel(ALGO_FILE, engine='openpyxl')
+                df.columns = [str(c).replace('\n', ' ').strip() for c in df.columns]
+                df = df.dropna(how='all').reset_index(drop=True)
+                if 'Paper Title' in df.columns:
+                    df = df[df['Paper Title'].apply(lambda t: not is_empty(t))]
+                    df['Paper Key'] = df['Paper Title'].apply(norm_title)
+                self.algo_df = df.reset_index(drop=True)
+            except Exception as e:
+                print(f"Error loading algorithm database: {e}")
         for platform in PLATFORMS:
             path = FILE_MAP[platform]
             if path.exists():
@@ -188,24 +386,101 @@ class DataManager:
                 return c
         return None
 
-    def stat_cards(self):
-        df = self.combined()
-        if df.empty:
-            return {'# Papers': 0, '# Platforms': 0, '# Research Groups': 0, 'Year Range': 'N/A'}
-        groups = set()
+    # ── One paper = one entry, across all five databases ─────────────────────
+    def hardware_rows_by_key(self):
+        """Paper Key → (platform, row) for every paper in the 4 hardware databases."""
+        out = {}
         for p in PLATFORMS:
-            d = self.dfs.get(p, pd.DataFrame())
-            if not d.empty and 'Research Group / Institution' in d.columns:
-                groups.update(d['Research Group / Institution'].dropna())
-        years = df['Year'].dropna()
-        try:
-            yr = f"{int(years.min())}–{int(years.max())}"
-        except Exception:
-            yr = 'N/A'
-        platforms_with_data = sum(1 for p in PLATFORMS if not self.dfs.get(p, pd.DataFrame()).empty)
+            df = self.dfs.get(p, pd.DataFrame())
+            if df.empty or 'Paper Title' not in df.columns:
+                continue
+            for _, row in df.iterrows():
+                k = norm_title(row.get('Paper Title'))
+                if k and k not in out:
+                    out[k] = (p, row)
+        return out
+
+    def algo_merged(self):
+        """Algorithms & Noise rows, with the hardware values of a paper that is
+        also in a hardware database filled in from there (read-only, linked mode).
+        Adds 'Hardware DB' (platform of the linked hardware row, or '') and
+        'Value Source' (column → 'linked' for values taken from the hardware DB)."""
+        df = self.algo_df.copy()
+        if df.empty:
+            return df
+        for c in ALGO_HW_COLS + ALGO_PHOTONIC_COLS:
+            if c in df.columns:
+                df[c] = df[c].astype(object)
+        hw = self.hardware_rows_by_key()
+        linked_col, sources = [], []
+        for i, row in df.iterrows():
+            src = {}
+            match = hw.get(row.get('Paper Key', ''))
+            linked_col.append(match[0] if match else '')
+            if match and str(row.get('Data Type', '')).strip() == 'Experimental':
+                hw_platform, hw_row = match
+                hw_df = self.dfs[hw_platform]
+                for c in ALGO_HW_COLS + ALGO_PHOTONIC_COLS:
+                    if c in df.columns and not is_empty(row.get(c)):
+                        continue
+                    hc = HW_COLUMN_FOR.get(c, c)
+                    hc = hc if hc in hw_df.columns else None
+                    if hc and not is_empty(hw_row.get(hc)):
+                        df.at[i, c] = hw_row.get(hc)
+                        src[c] = f"linked from {hw_platform}.xlsx"
+            sources.append(src)
+        df['Hardware DB'] = linked_col
+        df['Value Source'] = sources
+        return df
+
+    def all_papers(self):
+        """One record per paper (by Paper Key) across the hardware databases and
+        Algorithms & Noise: title, year, institution, platforms, and where it is stored."""
+        papers = {}
+
+        def add(row, platform, where):
+            k = norm_title(row.get('Paper Title'))
+            if not k:
+                return
+            rec = papers.setdefault(k, {'Paper Title': row.get('Paper Title'), 'Year': None,
+                                        'Institution': None, 'Platforms': set(),
+                                        'Stored in': set()})
+            if rec['Year'] is None and not is_empty(row.get('Year')):
+                rec['Year'] = row.get('Year')
+            inst = row.get('Research Group / Institution')
+            if rec['Institution'] is None and not is_empty(inst):
+                rec['Institution'] = inst
+            if platform:
+                rec['Platforms'].add(platform)
+            rec['Stored in'].add(where)
+
+        for p in PLATFORMS:
+            df = self.dfs.get(p, pd.DataFrame())
+            for _, row in (df.iterrows() if not df.empty else []):
+                add(row, p, f"{p} hardware DB")
+        if not self.algo_df.empty:
+            for _, row in self.algo_df.iterrows():
+                add(row, row.get('Platform'), 'Algorithms & Noise')
+        return papers
+
+    def stat_cards(self):
+        papers = self.all_papers()
+        if not papers:
+            return {'# Papers': 0, '# Platforms': 0, '# Research Groups': 0, 'Year Range': 'N/A'}
+        groups = {r['Institution'] for r in papers.values() if r['Institution']}
+        years = []
+        for r in papers.values():
+            try:
+                years.append(int(r['Year']))
+            except (TypeError, ValueError):
+                pass
+        yr = f"{min(years)}–{max(years)}" if years else 'N/A'
+        plats = set()
+        for r in papers.values():
+            plats.update(p for p in r['Platforms'] if p in PLATFORMS)
         return {
-            '# Papers': len(df),
-            '# Platforms': platforms_with_data,
+            '# Papers': len(papers),
+            '# Platforms': len(plats),
             '# Research Groups': len(groups),
             'Year Range': yr,
         }
@@ -265,6 +540,7 @@ class DataManager:
                             'paper': str(row.get('Paper Title', ''))[:80],
                             'parameter': col,
                             'score': sc,
+                            'deducted for': deductions_text(row.get(col)),
                             'url': str(row.get('URL', '')),
                         })
         return out
