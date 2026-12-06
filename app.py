@@ -615,6 +615,13 @@ GENERIC_COLOR = '#757575'
 PROBLEM_SIZE_UNIT = {'Shor': 'bits', 'QAOA': 'nodes', 'QPE': 'bits', 'Grover': 'qubits',
                      'VQE': 'qubits'}
 DEVICE_QUBITS_LABEL = 'Device Qubits (Experimental)'
+PROBLEM_SIZE_MEANING = {
+    'Shor': 'number of bits of the integer factored',
+    'QPE': 'bits of precision of the estimated phase',
+    'QAOA': 'number of nodes of the problem graph',
+    'Grover': 'qubits in the search register (n qubits = 2ⁿ entries)',
+    'VQE': 'number of qubits the Hamiltonian is encoded in',
+}
 
 
 def _plat_color(p):
@@ -757,6 +764,32 @@ def linear_axis(fig, axis, title, suffix=''):
         exponentformat='none', separatethousands=True, ticksuffix=suffix)
 
 
+ALGO_CHAR = {'Shor': '◆', 'QAOA': '●', 'VQE': '■', 'Grover': '▲', 'QPE': '★',
+             NO_ALGORITHM: '✖'}
+
+
+def chart_legend(platforms, algorithms, kinds):
+    """Legend as one block of text under a chart: it takes its own space and can never
+    cover the data, at any screen width."""
+    def item(sym, label, color='#555'):
+        return (f"<span style='white-space:nowrap; margin-right:14px;'>"
+                f"<span style='color:{color}; font-size:16px;'>{sym}</span> {label}</span>")
+    parts = []
+    if platforms:
+        parts.append("<b>Color:</b> " + "".join(item(c, n, col) for n, col, c in platforms))
+    if algorithms:
+        parts.append("<b>Shape:</b> " + "".join(item(c, n) for n, c in algorithms))
+    fills = []
+    if True in kinds:
+        fills.append(item('●', 'filled = run on a real device'))
+    if False in kinds:
+        fills.append(item('○', 'hollow = theoretical estimate / simulation'))
+    if fills:
+        parts.append("<b>Fill:</b> " + "".join(fills))
+    return ("<div style='font-size:13px; line-height:1.9; margin-top:-8px;'>"
+            + "<br>".join(parts) + "</div>")
+
+
 def log_toggle(key, label="Logarithmic Y axis"):
     """Axes are linear by default; the reader can switch one to a log scale."""
     return st.checkbox(label, value=False, key=key,
@@ -766,40 +799,43 @@ def log_toggle(key, label="Logarithmic Y axis"):
 
 def page_algorithms(dm: DataManager):
     st.header("🧮 Algorithms & Noise")
-    st.caption("Papers on the five approved algorithms (Shor, QAOA, VQE, Grover, QPE): the "
-               "algorithm resources each paper reports, and the hardware noise of the device "
-               "or of the assumed hardware. Extracted with the ALGONOISE skill "
-               "(quantum-algo-eval) and scored with the same four reliability flags as the "
-               "hardware databases.")
+    st.caption("Published papers that run or analyse one of five quantum algorithms — "
+               "Shor, QAOA, VQE, Grover and QPE. For each paper: how large a problem was "
+               "solved (or analysed), what resources it needed, and the noise of the "
+               "hardware it used or assumed. All values are taken from the paper's text only.")
     render_flag_legend()
-    with st.expander("ℹ️ What the columns mean"):
+    with st.expander("ℹ️ What this page shows and what the terms mean"):
         st.markdown(
-            "| Column | Meaning |\n|---|---|\n"
-            "| Data Type | **Experimental** — measured on a real device · **Theoretical "
-            "estimate** — resources calculated under stated assumptions · **Simulation** — "
-            "algorithm performance simulated on a modelled platform |\n"
-            "| Platform | One of the four hardware platforms |\n"
-            f"| {DEVICE_QUBITS_LABEL} | Stored as *Physical Qubit Count*: the number of "
-            "working qubits of the real device in the experiment, as the paper reports it "
-            "(photons for photonics). Experimental papers only. It is **not** the problem size, "
-            "and it is not necessarily the number of qubits the algorithm itself used — the "
-            "database does not store that number separately |\n"
-            "| Problem Size | Size of the computational problem: Shor / QPE → bits · "
-            "QAOA → nodes · Grover / VQE → qubits |\n"
-            "| Logical Qubits Required | Error-corrected qubits the algorithm needs, as "
-            "calculated by the paper |\n"
-            "| Physical Qubits Required | Real qubits needed, including error-correction "
-            "overhead, as calculated by the paper |\n"
-            "| Runtime | How long the computation takes, in the paper's own unit |\n"
-            "| Hardware & noise | The same columns as the hardware databases (T₁, T₂, gate "
-            "fidelities and times, readout, transport) + Photon Loss, HOM Visibility and "
-            "Detector Efficiency for photonics. Scored values were measured; values without "
-            "a score in Theoretical estimate / Simulation rows are the paper's assumptions |\n\n"
-            "**One paper = one entry.** A paper that reports two algorithms has two rows in "
-            "the database, and a paper that is also in a hardware database keeps its hardware "
-            "values there. This page joins them by paper title: every count below is of "
-            "papers, and the hardware values of a linked paper are shown from its hardware "
-            "database (marked *linked*)."
+            "**Data Type**\n"
+            "- **Experimental** — the algorithm was run on a real quantum device.\n"
+            "- **Theoretical estimate** — the paper calculates the resources the algorithm "
+            "would need, usually on a future error-corrected computer.\n"
+            "- **Simulation** — the algorithm was run on a classical computer, using a model "
+            "of the quantum hardware.\n\n"
+            "**Problem Size** — the size of the problem the algorithm solves, in the standard "
+            "measure for that algorithm (below). It describes the problem, not the device. "
+            "When a paper reports several sizes, the largest is recorded.\n\n"
+            "| Algorithm | Task | Problem Size measured as |\n|---|---|---|\n"
+            "| Shor | Factor an integer *N* | bits of *N* (e.g. RSA-2048 → 2048 bits) |\n"
+            "| QPE | Estimate an eigenvalue phase of a unitary | bits of precision of the "
+            "phase (qubits in the measurement register) |\n"
+            "| QAOA | Approximately solve an optimisation problem on a graph (e.g. MaxCut) "
+            "| nodes of the graph |\n"
+            "| Grover | Search an unstructured database | qubits in the search register "
+            "(*n* qubits = 2ⁿ entries) |\n"
+            "| VQE | Estimate the ground-state energy of a Hamiltonian (e.g. a molecule) "
+            "| qubits the Hamiltonian is encoded in |\n\n"
+            f"**{DEVICE_QUBITS_LABEL}** — physical qubits of the quantum device used in the "
+            "experiment, as stated in the paper (photons on photonic devices).\n\n"
+            "**Logical / Physical Qubits Required** — the paper's calculated requirement: "
+            "logical = error-corrected qubits; physical = hardware qubits including the "
+            "error-correction overhead.\n\n"
+            "**Runtime** — time to complete the computation, as stated in the paper.\n\n"
+            "**Hardware & noise** — coherence times (T₁, T₂), gate and readout fidelities "
+            "and durations. With a reliability score: measured in the paper. Without a score: "
+            "assumed by a theoretical or simulation paper.\n\n"
+            "Counts are of papers: a paper that covers two algorithms is one paper with two "
+            "entries."
         )
 
     df = dm.algo_merged()
@@ -833,6 +869,7 @@ def page_algorithms(dm: DataManager):
         """Adds the points; returns (number drawn, number left out because a value
         is zero or negative on a log axis)."""
         n = dropped = 0
+        seen_plats, seen_groups, seen_kinds = set(), set(), set()
         for p in ALGO_PLATFORMS:
             for g in ALGO_GROUPS:
                 for experimental in (True, False):
@@ -853,8 +890,11 @@ def page_algorithms(dm: DataManager):
                         continue
                     n += len(xs)
                     color = hex_to_rgba(_plat_color(p), 1.0)
+                    seen_plats.add(p)
+                    seen_groups.add(g)
+                    seen_kinds.add(experimental)
                     fig.add_trace(go.Scatter(
-                        x=xs, y=ys, mode='markers',
+                        x=xs, y=ys, mode='markers', showlegend=False,
                         name=f"{_plat_short(p)} · {g}" + ("" if experimental else " (theory/sim)"),
                         marker=dict(symbol=ALGO_SYMBOLS[g] + ("" if experimental else "-open"),
                                     color=color, size=10,
@@ -862,6 +902,11 @@ def page_algorithms(dm: DataManager):
                                               width=1.5)),
                         customdata=hover,
                         hovertemplate="%{customdata}<extra></extra>"))
+        # Legend drawn as text under the chart (see show()), so it never covers data.
+        legend_html['html'] = chart_legend(
+            [(_plat_short(p), _plat_color(p), '●') for p in ALGO_PLATFORMS if p in seen_plats],
+            [(g, ALGO_CHAR[g]) for g in ALGO_GROUPS if g in seen_groups],
+            seen_kinds)
         return n, dropped
 
     def base_hover(r):
@@ -871,12 +916,13 @@ def page_algorithms(dm: DataManager):
             f"{r.get('Data Type', '')} · {_plat_short(r.get('Platform'))} · "
             f"{int_text(r.get('Year'))}")
 
+    legend_html = {'html': ''}
+
     def show(fig, dropped=0):
-        fig.update_layout(height=600, plot_bgcolor='#F9F9F9',
-                          legend=dict(orientation='h', yanchor='top', y=-0.18, x=0,
-                                      font=dict(size=11)),
-                          margin=dict(t=20, r=20))
+        fig.update_layout(height=520, plot_bgcolor='#F9F9F9', margin=dict(t=20, r=20),
+                          showlegend=False)
         st.plotly_chart(fig, use_container_width=True)
+        st.markdown(legend_html['html'], unsafe_allow_html=True)
         if dropped:
             st.caption(f"{dropped} entr{'y' if dropped == 1 else 'ies'} with a zero or negative "
                        "value cannot be drawn on a logarithmic axis and are not shown.")
@@ -884,9 +930,7 @@ def page_algorithms(dm: DataManager):
     def xs_of(data, fn):
         return [v for v in (fn(r) for _, r in data.iterrows()) if v is not None]
 
-    legend_note = ("Color = platform, shape = algorithm. Filled markers were measured on a real "
-                   "device (Experimental); hollow markers are theoretical estimates or "
-                   "simulations.")
+    legend_note = ''  # the legend under each chart explains color, shape and fill
 
     tabs = st.tabs(["Coverage", "Papers", "Paper Details", "Resource Estimates",
                     "Device Size", "Problem Size", "Hardware & Noise"])
@@ -912,17 +956,14 @@ def page_algorithms(dm: DataManager):
             fig.update_yaxes(autorange='reversed')
             fig.update_layout(height=340, margin=dict(t=20, b=20))
             st.plotly_chart(fig, use_container_width=True)
-            st.caption("Number of papers in each cell (follows the filters above). A paper is "
-                       "counted once per cell; a paper with two approved algorithms appears in "
-                       "both rows. An empty cell means nothing has been added yet, not that the "
-                       "algorithm cannot run on that platform. Hover a cell for its papers; "
-                       "authors and all details are in the Paper Details tab.")
+            st.caption("Number of papers for each algorithm on each platform. A paper that covers "
+                       "two algorithms is counted in both rows. An empty cell means no such paper "
+                       "is in the database yet. Hover a cell to see its papers.")
         none = sub[sub['Algorithm Group'] == NO_ALGORITHM].drop_duplicates('Paper Key')
         if not none.empty:
             st.markdown(f"**Papers without an approved algorithm ({len(none)})**")
-            st.caption("Kept in the database for their hardware data. The paper's algorithm is "
-                       "not one of the five approved algorithms, so it is not counted in the "
-                       "matrix above.")
+            st.caption("These papers are in the database for their hardware data; the algorithm "
+                       "they run is not one of the five above.")
             st.dataframe(none[['Paper Title', 'Authors', 'Year', 'Platform', 'Data Type']],
                          use_container_width=True, hide_index=True, key='al_no_algo')
 
@@ -940,8 +981,7 @@ def page_algorithms(dm: DataManager):
     # ── Paper details (all rows of one paper, merged) ────────────────────────
     with tabs[2]:
         st.subheader("🔎 Paper Details")
-        st.caption("Everything recorded about one paper, from every row and database it "
-                   "appears in.")
+        st.caption("All data recorded for one paper.")
         titles = [str(t) for t in papers['Paper Title']]
         pick = st.selectbox("Paper", titles, key='al_detail_paper')
         key = sub[sub['Paper Title'].astype(str) == pick]['Paper Key'].iloc[0]
@@ -971,11 +1011,8 @@ def page_algorithms(dm: DataManager):
                         'Runtime': r.get('Runtime') if not is_empty(r.get('Runtime')) else ''})
         st.dataframe(pd.DataFrame(res), use_container_width=True, hide_index=True,
                      key='al_detail_res')
-        st.caption(f"{DEVICE_QUBITS_LABEL} = qubits of the real device in the experiment, as "
-                   "reported. Problem Size = size of the computational problem. Logical / "
-                   "Physical Qubits Required = resources the paper calculates the algorithm "
-                   "needs. The number of qubits the algorithm itself used is not stored "
-                   "separately.")
+        st.caption(f"Problem Size = size of the problem solved. {DEVICE_QUBITS_LABEL} = qubits "
+                   "of the device used. Qubits Required = the paper's calculated requirement.")
 
         st.markdown("**Hardware & noise**")
         noise_rows, seen = [], set()
@@ -1009,26 +1046,19 @@ def page_algorithms(dm: DataManager):
         if noise_rows:
             st.dataframe(pd.DataFrame(noise_rows), use_container_width=True, hide_index=True,
                          key='al_detail_noise')
-            st.caption("Origin says whether a value was measured in this paper or assumed by a "
-                       "theoretical estimate or simulation. Measurement conditions are not "
-                       "recorded as separate fields — any conditions the extraction kept are part "
-                       "of the value text; otherwise see the paper. Different parameters were "
-                       "not necessarily measured simultaneously or on the same qubits.")
+            st.caption("Origin: measured in this paper, or assumed as an input by a theoretical "
+                       "estimate or simulation. Different parameters may come from different "
+                       "measurements in the paper.")
         else:
             st.info("No hardware or noise values recorded for this paper.")
 
     # ── Published resource estimates ─────────────────────────────────────────
     with tabs[3]:
         st.subheader("Published Resource Estimates")
-        st.caption("Resources that theoretical papers calculate an algorithm would need — the "
-                   "papers' own published numbers, **not** calculations by our Digital Twin. "
-                   "Only *Theoretical estimate* entries are drawn (runtimes of experiments are "
-                   "in Paper Details). Each estimate rests on its own assumptions: problem size, "
-                   "algorithm variant, error-correction code, physical error rate, target success "
-                   "probability and architecture. The database does not record the code, "
-                   "variant or error-rate assumptions — see each paper. Estimates made under "
-                   "different assumptions are **not directly comparable**, and a lower number "
-                   "does not by itself make one platform better.")
+        st.caption("Resources that theoretical papers calculate an algorithm would need, as "
+                   "published — not computed by us. Each estimate rests on its own assumptions "
+                   "(error-correction code, physical error rate, hardware architecture), so "
+                   "estimates are not directly comparable. Hover a point for its details.")
         est = sub[sub['Data Type'] == 'Theoretical estimate']
         RES_Y = {
             'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
@@ -1096,18 +1126,17 @@ def page_algorithms(dm: DataManager):
             else:
                 linear_axis(fig, 'y', y_label)
             show(fig, dropped)
-            st.caption("Runtime is drawn on one time axis so papers can share it; hover shows "
-                       "each paper's own value and unit, which is what the database keeps.")
+            st.caption("Runtimes are converted to one time unit only for drawing; hover shows "
+                       "each paper's own value.")
         else:
             st.info("No theoretical estimate reports both of these values for this selection.")
 
     # ── Device size over time ────────────────────────────────────────────────
     with tabs[4]:
         st.subheader("Experimental Device Size Over Time")
-        st.caption(f"{DEVICE_QUBITS_LABEL}: the working qubits of the real device in each "
-                   "Experimental paper, as the paper reports it (photons for photonics). This is "
-                   "the hardware, not the problem size; the algorithm itself may have used fewer "
-                   "qubits, which the database does not store separately. " + legend_note)
+        st.caption("Number of physical qubits of the quantum device used in each experiment, "
+                   "as stated in the paper — the size of the hardware, not of the problem. "
+                   + legend_note)
         dev = sub[sub['Experimental']].drop_duplicates(['Paper Key', 'Algorithm Group'])
         log_y = log_toggle('al_dev_logy')
         fig = go.Figure()
@@ -1139,12 +1168,10 @@ def page_algorithms(dm: DataManager):
             algo = st.selectbox("Algorithm", present, key='al_ps_algo')
             unit = PROBLEM_SIZE_UNIT[algo]
             st.caption(
-                f"{algo} problem size is measured in **{unit}**. " + legend_note + " The two are "
-                "**different kinds of evidence**: a filled marker is a problem that was actually "
-                "run on hardware — often a small or *compiled* (simplified) version of the "
-                "algorithm; a hollow marker is a size that a paper calculated or simulated and "
-                "that has **not** been run on hardware. A hollow marker at a large size does "
-                "not mean that size has been demonstrated.")
+                f"{algo} Problem Size = {PROBLEM_SIZE_MEANING[algo]}. " + legend_note +
+                " A filled point is a problem actually run on hardware — often a small or "
+                "*compiled* (simplified) version. A hollow point was only calculated or "
+                "simulated and has not been run on hardware.")
             fig = go.Figure()
             ps = sub[sub['Algorithm Group'] == algo]
             size_fn = lambda r: (parse_plain(r.get('Problem Size')) or (None,))[0]
@@ -1170,13 +1197,10 @@ def page_algorithms(dm: DataManager):
     # ── Noise: algorithm papers vs. hardware papers ──────────────────────────
     with tabs[6]:
         st.subheader("Hardware & Noise: Algorithm Papers vs. Hardware-Characterization Papers")
-        st.caption("Purpose: to see whether the hardware that algorithm papers ran on, or "
-                   "assumed in their estimates, matches what hardware-characterization papers "
-                   "have measured. For each platform, three groups: values in the "
-                   "hardware-characterization databases, values measured on the device in "
-                   "Experimental algorithm papers, and hardware values that Theoretical-estimate "
-                   "/ Simulation papers assume. Each paper is counted once; a paper that is also "
-                   "in a hardware database is drawn there only.")
+        st.caption("Compares, per platform, the hardware values in three sources: hardware-"
+                   "characterization papers, the devices used in algorithm experiments, and the "
+                   "hardware assumed by theoretical and simulation papers. It shows whether "
+                   "algorithm papers use or assume hardware that has been demonstrated.")
         noise_cols = [c for c in ALGO_HW_COLS + ALGO_PHOTONIC_COLS if c in sub.columns]
         param = st.selectbox("Parameter", noise_cols,
                              index=noise_cols.index('Two-Qubit Gate Fidelity')
@@ -1230,8 +1254,7 @@ def page_algorithms(dm: DataManager):
                                          hovertemplate="%{customdata}<extra></extra>"))
             fig.update_layout(boxmode='group', boxgap=0.35, boxgroupgap=0.15, height=560,
                               plot_bgcolor='#F9F9F9',
-                              legend=dict(orientation='h', yanchor='top', y=-0.12, x=0),
-                              margin=dict(t=20, r=20))
+                              showlegend=False, margin=dict(t=20, r=20))
             if log_y:
                 log_axis(fig, 'y', all_vals, f"{param} ({unit}, log scale)")
                 scale_note = "Logarithmic axis."
@@ -1242,6 +1265,9 @@ def page_algorithms(dm: DataManager):
                               "tick 'Logarithmic Y axis' to spread them out."
                               if unit == 'µs' else "Linear axis.")
             st.plotly_chart(fig, use_container_width=True)
+            st.markdown(" &nbsp;&nbsp; ".join(
+                f"<span style='color:{groups[g][3]}; font-size:18px;'>■</span> {g}"
+                for g in groups if groups[g][1]), unsafe_allow_html=True)
             counts = ", ".join(f"{g}: {len(groups[g][1])}" for g in groups)
             st.caption(f"{scale_note} Points per group — {counts}. With few points in a group, "
                        "the box shows the individual values rather than a trend.")
