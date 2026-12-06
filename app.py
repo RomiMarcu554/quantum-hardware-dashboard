@@ -35,6 +35,10 @@ from lib_data import (
 )
 from write_to_db_web import write_paper
 
+# The site shows only the four hardware platforms — never "Generic" (user decision,
+# 2026-12-06). Set here as well, so it holds even if the server keeps an older lib_data.
+ALGO_PLATFORMS = list(PLATFORMS)
+
 ensure_dirs()
 
 st.set_page_config(
@@ -753,6 +757,13 @@ def linear_axis(fig, axis, title, suffix=''):
         exponentformat='none', separatethousands=True, ticksuffix=suffix)
 
 
+def log_toggle(key, label="Logarithmic Y axis"):
+    """Axes are linear by default; the reader can switch one to a log scale."""
+    return st.checkbox(label, value=False, key=key,
+                       help="Off (default): linear axis. On: logarithmic axis — useful only "
+                            "when the values span several orders of magnitude.")
+
+
 def page_algorithms(dm: DataManager):
     st.header("🧮 Algorithms & Noise")
     st.caption("Papers on the five approved algorithms (Shor, QAOA, VQE, Grover, QPE): the "
@@ -846,7 +857,7 @@ def page_algorithms(dm: DataManager):
                         x=xs, y=ys, mode='markers',
                         name=f"{_plat_short(p)} · {g}" + ("" if experimental else " (theory/sim)"),
                         marker=dict(symbol=ALGO_SYMBOLS[g] + ("" if experimental else "-open"),
-                                    color=color, size=13,
+                                    color=color, size=10,
                                     line=dict(color='black' if experimental else color,
                                               width=1.5)),
                         customdata=hover,
@@ -861,7 +872,10 @@ def page_algorithms(dm: DataManager):
             f"{int_text(r.get('Year'))}")
 
     def show(fig, dropped=0):
-        fig.update_layout(height=480, plot_bgcolor='#F9F9F9')
+        fig.update_layout(height=600, plot_bgcolor='#F9F9F9',
+                          legend=dict(orientation='h', yanchor='top', y=-0.18, x=0,
+                                      font=dict(size=11)),
+                          margin=dict(t=20, r=20))
         st.plotly_chart(fig, use_container_width=True)
         if dropped:
             st.caption(f"{dropped} entr{'y' if dropped == 1 else 'ies'} with a zero or negative "
@@ -1052,10 +1066,15 @@ def page_algorithms(dm: DataManager):
             return (base_hover(r) + "<br>" + "<br>".join(parts) +
                     "<br><i>QEC code, error rate, variant: not recorded — see paper</i>")
 
-        log_x = x_label in ('Physical Qubits Required', 'Problem Size')
+        t1, t2 = st.columns(2)
+        with t1:
+            log_y = log_toggle('al_res_logy')
+        log_x = (x_label != 'Year') and t2.checkbox(
+            "Logarithmic X axis", value=False, key='al_res_logx',
+            help="Off (default): linear axis. On: logarithmic axis.")
         fig = go.Figure()
         n, dropped = scatter(fig, est, lambda r: (RES_X[x_label](r), RES_Y[y_label](r)),
-                             res_hover, log_x=log_x, log_y=True)
+                             res_hover, log_x=log_x, log_y=log_y)
         if n:
             xs = xs_of(est, RES_X[x_label])
             ys = xs_of(est, RES_Y[y_label])
@@ -1063,11 +1082,19 @@ def page_algorithms(dm: DataManager):
                 year_axis(fig, 'x', xs)
             else:
                 unit = f" ({PROBLEM_SIZE_UNIT[res_algo]})" if x_label == 'Problem Size' else ''
-                log_axis(fig, 'x', xs, f"{x_label}{unit} (log scale)")
+                if log_x:
+                    log_axis(fig, 'x', xs, f"{x_label}{unit} (log scale)")
+                else:
+                    linear_axis(fig, 'x', f"{x_label}{unit}")
             if y_label == 'Runtime':
-                runtime_axis(fig, 'y', ys)
-            else:
+                if log_y:
+                    runtime_axis(fig, 'y', ys)
+                else:
+                    linear_axis(fig, 'y', 'Runtime (hours)')
+            elif log_y:
                 log_axis(fig, 'y', ys, f"{y_label} (log scale)")
+            else:
+                linear_axis(fig, 'y', y_label)
             show(fig, dropped)
             st.caption("Runtime is drawn on one time axis so papers can share it; hover shows "
                        "each paper's own value and unit, which is what the database keeps.")
@@ -1082,6 +1109,7 @@ def page_algorithms(dm: DataManager):
                    "the hardware, not the problem size; the algorithm itself may have used fewer "
                    "qubits, which the database does not store separately. " + legend_note)
         dev = sub[sub['Experimental']].drop_duplicates(['Paper Key', 'Algorithm Group'])
+        log_y = log_toggle('al_dev_logy')
         fig = go.Figure()
         n, dropped = scatter(
             fig, dev,
@@ -1089,11 +1117,14 @@ def page_algorithms(dm: DataManager):
             lambda r: base_hover(r) + f"<br>Device: {int_text(r.get('Physical Qubit Count'))} "
                                       f"qubits" + (f" · Problem Size: {r.get('Problem Size')}"
                                                    if not is_empty(r.get('Problem Size')) else ''),
-            log_y=True)
+            log_y=log_y)
         if n:
             year_axis(fig, 'x', xs_of(dev, lambda r: first_number(r.get('Year'))))
-            log_axis(fig, 'y', xs_of(dev, lambda r: int_value(r.get('Physical Qubit Count'))),
-                     f"{DEVICE_QUBITS_LABEL} (log scale)")
+            if log_y:
+                log_axis(fig, 'y', xs_of(dev, lambda r: int_value(r.get('Physical Qubit Count'))),
+                         f"{DEVICE_QUBITS_LABEL} (log scale)")
+            else:
+                linear_axis(fig, 'y', DEVICE_QUBITS_LABEL)
             show(fig, dropped)
         else:
             st.info("No Experimental entry reports both a year and a device qubit count.")
@@ -1123,7 +1154,7 @@ def page_algorithms(dm: DataManager):
                             if 'compiled' in str(r.get('Paper Title', '')).lower() else '')
                 return base_hover(r) + f"<br>Problem Size: {r.get('Problem Size')}" + compiled
 
-            log_y = algo == 'Shor'
+            log_y = log_toggle('al_ps_logy')
             n, dropped = scatter(fig, ps, lambda r: (first_number(r.get('Year')), size_fn(r)),
                                  ps_hover, log_y=log_y)
             if n:
@@ -1152,6 +1183,7 @@ def page_algorithms(dm: DataManager):
                              if 'Two-Qubit Gate Fidelity' in noise_cols else 0,
                              key='al_noise_param')
         unit = ALGO_NOISE_UNITS.get(param, '')
+        log_y = log_toggle('al_noise_logy')
         hw_plats = [p for p in plats if p in PLATFORMS]
         groups = {'Hardware-characterization papers': ([], [], [], '#90A4AE'),
                   'Algorithm papers (measured)': ([], [], [], '#FB8C00'),
@@ -1192,20 +1224,23 @@ def page_algorithms(dm: DataManager):
                 if ys:
                     all_vals += ys
                     fig.add_trace(go.Box(x=xs, y=ys, name=name, marker_color=color,
-                                         boxpoints='all', jitter=0.3, pointpos=0,
+                                         boxpoints='all', jitter=0.6, pointpos=0,
+                                         marker=dict(size=6, opacity=0.75),
                                          customdata=hv, hoveron='points',
                                          hovertemplate="%{customdata}<extra></extra>"))
-            fig.update_layout(boxmode='group', height=480, plot_bgcolor='#F9F9F9')
-            if unit == 'µs':
-                log_axis(fig, 'y', all_vals, f"{param} (µs, log scale)")
-                scale_note = ("Times span several orders of magnitude across platforms, so the "
-                              "axis is logarithmic.")
-            elif unit == '%':
-                linear_axis(fig, 'y', f"{param} (%)", suffix='%')
-                scale_note = "Percentages are drawn on a linear axis."
+            fig.update_layout(boxmode='group', boxgap=0.35, boxgroupgap=0.15, height=560,
+                              plot_bgcolor='#F9F9F9',
+                              legend=dict(orientation='h', yanchor='top', y=-0.12, x=0),
+                              margin=dict(t=20, r=20))
+            if log_y:
+                log_axis(fig, 'y', all_vals, f"{param} ({unit}, log scale)")
+                scale_note = "Logarithmic axis."
             else:
-                linear_axis(fig, 'y', f"{param} ({unit})")
-                scale_note = f"{param} is drawn on a linear axis in {unit}."
+                linear_axis(fig, 'y', f"{param} ({unit})", suffix='%' if unit == '%' else '')
+                scale_note = ("Linear axis. When one platform's values are much larger than "
+                              "another's (e.g. coherence times), the smaller ones sit near zero; "
+                              "tick 'Logarithmic Y axis' to spread them out."
+                              if unit == 'µs' else "Linear axis.")
             st.plotly_chart(fig, use_container_width=True)
             counts = ", ".join(f"{g}: {len(groups[g][1])}" for g in groups)
             st.caption(f"{scale_note} Points per group — {counts}. With few points in a group, "
