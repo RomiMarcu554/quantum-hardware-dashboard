@@ -34,7 +34,10 @@ FILE_MAP = {p: DATA_DIR / f"{p}.xlsx" for p in PLATFORMS}
 ALGO_FILE = DATA_DIR / "Algorithms & Noise.xlsx"
 ALGORITHMS = ['Shor', 'QAOA', 'VQE', 'Grover', 'QPE']
 NO_ALGORITHM = 'No approved algorithm'
-ALGO_PLATFORMS = PLATFORMS + ['Generic']
+# Only the four hardware platforms are shown on the site. A row stored with the
+# platform "Generic" stays in the Excel file but is not displayed (user decision,
+# 2026-12-06).
+ALGO_PLATFORMS = list(PLATFORMS)
 DATA_TYPES = ['Experimental', 'Theoretical estimate', 'Simulation']
 
 # Algorithms & Noise columns, by group
@@ -293,19 +296,6 @@ def int_value(v):
         return float(v)
     except (TypeError, ValueError):
         return first_number(v)
-
-
-# Exact state-vector simulation of n qubits needs 2^n complex amplitudes
-# (16 bytes each): ~18 PB at n = 50, beyond the largest supercomputers.
-EXACT_SIM_LIMIT = 50
-
-
-def exact_simulation_status(qubits):
-    if qubits is None:
-        return ''
-    if qubits <= EXACT_SIM_LIMIT:
-        return f'Classically simulable (≤ {EXACT_SIM_LIMIT} qubits)'
-    return f'Beyond exact simulation (> {EXACT_SIM_LIMIT} qubits)'
 
 
 def algorithm_group(name):

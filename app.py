@@ -28,7 +28,7 @@ from lib_data import (
     SCORE_WARN, extract_numeric, get_score, format_authors_short,
     ensure_dirs, PENDING_DIR, PROCESSED_DIR, UPLOAD_DIR, INSTRUCTIONS_PATH, DATA_DIR,
     ALGORITHMS, FLAG_INFO, SKILL_HARDWARE, SKILL_ALGO, deductions_text, first_number,
-    algorithm_group, EXACT_SIM_LIMIT, exact_simulation_status,
+    algorithm_group,
     ALGO_INSTRUCTIONS_PATH, NO_ALGORITHM, ALGO_PLATFORMS, DATA_TYPES, ALGO_HW_COLS,
     ALGO_PHOTONIC_COLS, ALGO_NOISE_UNITS, is_empty, parse_plain, noise_value,
     runtime_hours, int_text, int_value,
@@ -158,152 +158,160 @@ def page_overview(dm: DataManager):
                "Algorithms & Noise. A paper stored in more than one row or database is "
                "counted once.")
 
-    st.subheader("Best Reported Values (by Platform)")
-    best = dm.best_values_by_platform()
-    for metric_label, plat_data in best.items():
-        disp_unit = plat_data.get('disp_unit', '')
-        entries = [(p, info) for p, info in plat_data.items() if p in PLATFORMS]
-        if not entries:
-            continue
-        st.markdown(f"**{metric_label}**")
-        cols = st.columns(len(entries))
-        for col, (p, info) in zip(cols, entries):
-            v = fmt_value(info['value'], disp_unit)
-            col.markdown(
-                f"<div style='border:1.5px solid {PLATFORM_COLORS[p]}; border-radius:6px; "
-                f"padding:8px;'>"
-                f"<span style='color:{PLATFORM_COLORS[p]}; font-weight:bold; font-size:12px;'>"
-                f"{PLATFORM_SHORT[p]}</span><br>"
-                f"<span style='color:{PLATFORM_COLORS[p]}; font-weight:bold; font-size:20px;'>{v}</span><br>"
-                f"<span style='color:#777; font-size:11px;'>{info['year']}</span><br>"
-                f"<span style='font-size:11px;'>{info['paper']}</span>"
-                f"</div>", unsafe_allow_html=True)
+    tabs = st.tabs(["Best Reported Values", "Database Table", "Reliability Score Breakdown",
+                    "Parameter Glossary", "Contact Us"])
+    with tabs[0]:
+        st.subheader("Best Reported Values (by Platform)")
+        best = dm.best_values_by_platform()
+        for metric_label, plat_data in best.items():
+            disp_unit = plat_data.get('disp_unit', '')
+            entries = [(p, info) for p, info in plat_data.items() if p in PLATFORMS]
+            if not entries:
+                continue
+            st.markdown(f"**{metric_label}**")
+            cols = st.columns(len(entries))
+            for col, (p, info) in zip(cols, entries):
+                v = fmt_value(info['value'], disp_unit)
+                col.markdown(
+                    f"<div style='border:1.5px solid {PLATFORM_COLORS[p]}; border-radius:6px; "
+                    f"padding:8px;'>"
+                    f"<span style='color:{PLATFORM_COLORS[p]}; font-weight:bold; font-size:12px;'>"
+                    f"{PLATFORM_SHORT[p]}</span><br>"
+                    f"<span style='color:{PLATFORM_COLORS[p]}; font-weight:bold; font-size:20px;'>{v}</span><br>"
+                    f"<span style='color:#777; font-size:11px;'>{info['year']}</span><br>"
+                    f"<span style='font-size:11px;'>{info['paper']}</span>"
+                    f"</div>", unsafe_allow_html=True)
 
-    st.subheader("Database Table")
-    plat_filter = st.selectbox("Platform", ['All'] + PLATFORMS, key='ov_platform')
-    platforms = PLATFORMS if plat_filter == 'All' else [plat_filter]
-    df = dm.combined(platforms)
+    with tabs[1]:
+        st.subheader("Database Table")
+        plat_filter = st.selectbox("Platform", ['All'] + PLATFORMS, key='ov_platform')
+        platforms = PLATFORMS if plat_filter == 'All' else [plat_filter]
+        df = dm.combined(platforms)
 
-    warns = dm.low_score_entries(None if plat_filter == 'All' else [plat_filter])
-    if warns:
-        with st.expander(f"⚠ {len(warns)} low-reliability-score entries (score < {SCORE_WARN})"):
-            st.dataframe(pd.DataFrame(warns), use_container_width=True)
+        warns = dm.low_score_entries(None if plat_filter == 'All' else [plat_filter])
+        if warns:
+            with st.expander(f"⚠ {len(warns)} low-reliability-score entries (score < {SCORE_WARN})"):
+                st.dataframe(pd.DataFrame(warns), use_container_width=True)
 
-    if df.empty:
-        st.info("No data for this selection.")
-        return
+        if df.empty:
+            st.info("No data for this selection.")
+        else:
+            display_cols = ['Platform', 'Paper Title', 'Research Group / Institution', 'Year',
+                            'Single-Qubit Gate Fidelity', 'Two-Qubit Gate Fidelity', 'Readout Fidelity',
+                            'T₁', 'T₂* (Ramsey)', 'Single-Qubit Gate Time', 'Two-Qubit Gate Time',
+                            'Readout Time', 'Transport Time', 'URL']
+            seen, ordered = set(), []
+            for dc in display_cols:
+                for c in df.columns:
+                    if (dc == c or dc.lower() in c.lower()) and c not in seen:
+                        ordered.append(c)
+                        seen.add(c)
 
-    display_cols = ['Platform', 'Paper Title', 'Research Group / Institution', 'Year',
-                    'Single-Qubit Gate Fidelity', 'Two-Qubit Gate Fidelity', 'Readout Fidelity',
-                    'T₁', 'T₂* (Ramsey)', 'Single-Qubit Gate Time', 'Two-Qubit Gate Time',
-                    'Readout Time', 'Transport Time', 'URL']
-    seen, ordered = set(), []
-    for dc in display_cols:
-        for c in df.columns:
-            if (dc == c or dc.lower() in c.lower()) and c not in seen:
-                ordered.append(c)
-                seen.add(c)
+            st.dataframe(
+                df[ordered],
+                use_container_width=True,
+                height=420,
+                column_config={
+                    "URL": st.column_config.LinkColumn("URL"),
+                },
+            )
 
-    st.dataframe(
-        df[ordered],
-        use_container_width=True,
-        height=420,
-        column_config={
-            "URL": st.column_config.LinkColumn("URL"),
-        },
-    )
+    with tabs[2]:
+        if df.empty:
+            st.info("No data for this selection.")
+        else:
+            # ── Reliability score breakdown ──────────────────────────────────────────
+            st.subheader("🔎 Reliability Score Breakdown")
+            st.caption("Pick a paper to see each of its values, its score, and what points were "
+                       "deducted for. The list follows the Platform filter in the Database "
+                       "Table tab.")
+            render_flag_legend()
+            labels = [f"{PLATFORM_SHORT.get(r.get('Platform'), r.get('Platform'))} · "
+                      f"{str(r.get('Paper Title', ''))[:110]}" for _, r in df.iterrows()]
+            pick = st.selectbox("Paper", range(len(labels)), format_func=lambda i: labels[i],
+                                key='ov_breakdown_paper')
+            meta = {'Paper Title', 'Authors', 'Research Group / Institution', 'Journal', 'Year',
+                    'URL', 'Platform'}
+            row = df.iloc[pick]
+            render_score_breakdown(row, [c for c in df.columns if c not in meta], key='ov_breakdown')
 
-    # ── Reliability score breakdown ──────────────────────────────────────────
-    st.subheader("🔎 Reliability Score Breakdown")
-    st.caption("Pick a paper to see each of its values, its score, and what points were "
-               "deducted for.")
-    render_flag_legend()
-    labels = [f"{PLATFORM_SHORT.get(r.get('Platform'), r.get('Platform'))} · "
-              f"{str(r.get('Paper Title', ''))[:110]}" for _, r in df.iterrows()]
-    pick = st.selectbox("Paper", range(len(labels)), format_func=lambda i: labels[i],
-                        key='ov_breakdown_paper')
-    meta = {'Paper Title', 'Authors', 'Research Group / Institution', 'Journal', 'Year',
-            'URL', 'Platform'}
-    row = df.iloc[pick]
-    render_score_breakdown(row, [c for c in df.columns if c not in meta], key='ov_breakdown')
+    with tabs[3]:
+        # ── Parameter Glossary ────────────────────────────────────────────────────
+        st.subheader("📖 Parameter Glossary")
+        st.caption("Short explanations of every measured parameter in the database.")
 
-    # ── Parameter Glossary ────────────────────────────────────────────────────
-    st.divider()
-    st.subheader("📖 Parameter Glossary")
-    st.caption("Short explanations of every measured parameter in the database.")
+        GLOSSARY = [
+            ("T₁ — Energy Relaxation Time",
+             "The characteristic time for a qubit to relax from its excited state (|1⟩) to its "
+             "ground state (|0⟩) through energy exchange with the environment. "
+             "It sets an upper bound on how long quantum information can be stored in the energy degree of freedom."),
+            ("T₂* — Ramsey Coherence Time",
+             "The coherence time measured using the Ramsey interferometry protocol, in which the "
+             "qubit evolves freely between two π/2 pulses. "
+             "It characterises the total dephasing rate, including contributions from both energy "
+             "relaxation and low-frequency phase noise present during free evolution."),
+            ("T₂ — Hahn Echo Coherence Time",
+             "The coherence time measured using a spin-echo sequence, in which a refocusing π pulse "
+             "is applied at the midpoint of free evolution. "
+             "It characterises dephasing that remains after quasi-static, low-frequency noise has "
+             "been refocused by the echo pulse."),
+            ("T₂ — CPMG Coherence Time",
+             "The coherence time measured using the Carr-Purcell-Meiboom-Gill (CPMG) protocol, "
+             "which applies a periodic train of refocusing π pulses during free evolution. "
+             "It characterises dephasing that remains after noise components within the pulse "
+             "repetition bandwidth have been suppressed."),
+            ("Single-Qubit Gate Fidelity",
+             "A measure of how accurately a single-qubit unitary operation is implemented on the "
+             "physical qubit, relative to the intended ideal operation. "
+             "It is quantified as the overlap between the actual and ideal output states, "
+             "averaged over a representative set of input states."),
+            ("Two-Qubit Gate Fidelity",
+             "A measure of how accurately a two-qubit unitary operation — typically an entangling "
+             "gate — is implemented on the physical qubits, relative to the intended ideal operation. "
+             "It is quantified as the overlap between the actual and ideal output states, "
+             "averaged over a representative set of input states."),
+            ("Readout Fidelity",
+             "The probability of correctly identifying the quantum state of a qubit upon measurement. "
+             "It accounts for both assignment errors (misidentifying |0⟩ as |1⟩ or vice versa) "
+             "and, in some definitions, errors induced by the measurement process itself."),
+            ("Single-Qubit Gate Time",
+             "The duration of a single-qubit gate operation, defined as the time from the start "
+             "to the end of the control pulse applied to the qubit. "
+             "It is determined by the drive amplitude and the required rotation angle."),
+            ("Two-Qubit Gate Time",
+             "The duration of a two-qubit gate operation, defined as the time required to implement "
+             "the entangling interaction between the two qubits. "
+             "It depends on the coupling mechanism and the strength of the qubit–qubit interaction."),
+            ("Readout Time",
+             "The duration of the measurement operation applied to a qubit to determine its state. "
+             "It encompasses the time required for the measurement signal to be acquired and "
+             "processed to a binary outcome."),
+            ("Transport Time",
+             "The time required to physically relocate a qubit within the processor from one "
+             "trapping or operational zone to another. "
+             "It is relevant to architectures in which qubit connectivity is achieved through "
+             "physical movement rather than fixed coupling."),
+        ]
 
-    GLOSSARY = [
-        ("T₁ — Energy Relaxation Time",
-         "The characteristic time for a qubit to relax from its excited state (|1⟩) to its "
-         "ground state (|0⟩) through energy exchange with the environment. "
-         "It sets an upper bound on how long quantum information can be stored in the energy degree of freedom."),
-        ("T₂* — Ramsey Coherence Time",
-         "The coherence time measured using the Ramsey interferometry protocol, in which the "
-         "qubit evolves freely between two π/2 pulses. "
-         "It characterises the total dephasing rate, including contributions from both energy "
-         "relaxation and low-frequency phase noise present during free evolution."),
-        ("T₂ — Hahn Echo Coherence Time",
-         "The coherence time measured using a spin-echo sequence, in which a refocusing π pulse "
-         "is applied at the midpoint of free evolution. "
-         "It characterises dephasing that remains after quasi-static, low-frequency noise has "
-         "been refocused by the echo pulse."),
-        ("T₂ — CPMG Coherence Time",
-         "The coherence time measured using the Carr-Purcell-Meiboom-Gill (CPMG) protocol, "
-         "which applies a periodic train of refocusing π pulses during free evolution. "
-         "It characterises dephasing that remains after noise components within the pulse "
-         "repetition bandwidth have been suppressed."),
-        ("Single-Qubit Gate Fidelity",
-         "A measure of how accurately a single-qubit unitary operation is implemented on the "
-         "physical qubit, relative to the intended ideal operation. "
-         "It is quantified as the overlap between the actual and ideal output states, "
-         "averaged over a representative set of input states."),
-        ("Two-Qubit Gate Fidelity",
-         "A measure of how accurately a two-qubit unitary operation — typically an entangling "
-         "gate — is implemented on the physical qubits, relative to the intended ideal operation. "
-         "It is quantified as the overlap between the actual and ideal output states, "
-         "averaged over a representative set of input states."),
-        ("Readout Fidelity",
-         "The probability of correctly identifying the quantum state of a qubit upon measurement. "
-         "It accounts for both assignment errors (misidentifying |0⟩ as |1⟩ or vice versa) "
-         "and, in some definitions, errors induced by the measurement process itself."),
-        ("Single-Qubit Gate Time",
-         "The duration of a single-qubit gate operation, defined as the time from the start "
-         "to the end of the control pulse applied to the qubit. "
-         "It is determined by the drive amplitude and the required rotation angle."),
-        ("Two-Qubit Gate Time",
-         "The duration of a two-qubit gate operation, defined as the time required to implement "
-         "the entangling interaction between the two qubits. "
-         "It depends on the coupling mechanism and the strength of the qubit–qubit interaction."),
-        ("Readout Time",
-         "The duration of the measurement operation applied to a qubit to determine its state. "
-         "It encompasses the time required for the measurement signal to be acquired and "
-         "processed to a binary outcome."),
-        ("Transport Time",
-         "The time required to physically relocate a qubit within the processor from one "
-         "trapping or operational zone to another. "
-         "It is relevant to architectures in which qubit connectivity is achieved through "
-         "physical movement rather than fixed coupling."),
-    ]
+        for param_name, explanation in GLOSSARY:
+            with st.expander(param_name):
+                st.write(explanation)
 
-    for param_name, explanation in GLOSSARY:
-        with st.expander(param_name):
-            st.write(explanation)
-
-    # ── Contact Us ────────────────────────────────────────────────────────────
-    st.divider()
-    st.subheader("✉️ Contact Us")
-    st.markdown(
-        "Found an error in the database, have a suggestion, or want to contribute a paper? "
-        "We'd love to hear from you."
-    )
-    st.markdown(
-        "<div style='background:#f0f4ff; border:1.5px solid #90aee8; border-radius:8px; "
-        "padding:14px 20px; display:inline-block; font-size:16px;'>"
-        "📧 <a href='mailto:romi283@gmail.com' style='color:#1a56db; text-decoration:none;'>"
-        "romi283@gmail.com</a>"
-        "</div>",
-        unsafe_allow_html=True,
-    )
+    with tabs[4]:
+        # ── Contact Us ────────────────────────────────────────────────────────────
+        st.subheader("✉️ Contact Us")
+        st.markdown(
+            "Found an error in the database, have a suggestion, or want to contribute a paper? "
+            "We'd love to hear from you."
+        )
+        st.markdown(
+            "<div style='background:#f0f4ff; border:1.5px solid #90aee8; border-radius:8px; "
+            "padding:14px 20px; display:inline-block; font-size:16px;'>"
+            "📧 <a href='mailto:romi283@gmail.com' style='color:#1a56db; text-decoration:none;'>"
+            "romi283@gmail.com</a>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
 
 
 def page_explorer(dm: DataManager):
@@ -602,6 +610,7 @@ ALGO_GROUPS = ALGORITHMS + [NO_ALGORITHM]
 GENERIC_COLOR = '#757575'
 PROBLEM_SIZE_UNIT = {'Shor': 'bits', 'QAOA': 'nodes', 'QPE': 'bits', 'Grover': 'qubits',
                      'VQE': 'qubits'}
+DEVICE_QUBITS_LABEL = 'Device Qubits (Experimental)'
 
 
 def _plat_color(p):
@@ -632,15 +641,116 @@ def _papers_table(sub):
             'Platform': _join_unique(g['Platform']),
             'Data Type': _join_unique(g['Data Type']),
             'Algorithms': _join_unique(g['Algorithm']) or '—',
-            'Physical Qubit Count': int(max(qc)) if qc else None,
+            DEVICE_QUBITS_LABEL: int(max(qc)) if qc else None,
             'Also in hardware DB': _join_unique(g['Hardware DB']),
             'Year': first.get('Year'),
             'Paper Title': first.get('Paper Title'),
+            'Authors': first.get('Authors') if not is_empty(first.get('Authors')) else '',
             'Journal': _join_unique(g['Journal']),
             'URL': _join_unique(g['URL']),
             '# Rows': len(g),
         })
     return pd.DataFrame(rows)
+
+
+# ─── Hover text and axis formatting shared by every chart on this page ───────
+
+def _wrap(text, width=80):
+    return "<br>".join(textwrap.wrap(str(text), width)) if text else ''
+
+
+def authors_hover(authors, n=3):
+    """Authors of one paper for a tooltip: up to n names, then 'et al. (N authors)'.
+    The full list stays in Paper Details. Nothing is invented when it is missing."""
+    if is_empty(authors):
+        return "Authors: not recorded"
+    s = str(authors).replace(' and ', ', ').replace(';', ',')
+    parts = [p.strip() for p in s.split(',') if p.strip()]
+    if len(parts) <= n + 1:
+        text = ', '.join(parts)
+    else:
+        text = f"{', '.join(parts[:n])} et al. ({len(parts)} authors)"
+    return _wrap("Authors: " + text)
+
+
+def paper_hover(title, authors, extra=''):
+    return f"<b>{_wrap(title)}</b><br>{authors_hover(authors)}" + (f"<br>{extra}" if extra else '')
+
+
+_SUPERSCRIPT = str.maketrans('-0123456789', '⁻⁰¹²³⁴⁵⁶⁷⁸⁹')
+
+
+def _pow10_text(k):
+    """Label of the tick at 10^k: 1 … 1,000,000 written out, otherwise 10ⁿ."""
+    if 0 <= k <= 6:
+        return f"{10 ** k:,}"
+    if -3 <= k < 0:
+        return f"{10.0 ** k:g}"
+    return "10" + str(k).translate(_SUPERSCRIPT)
+
+
+def _positive(values):
+    return [v for v in values if v is not None and np.isfinite(v) and v > 0]
+
+
+def log_axis(fig, axis, values, title):
+    """Log axis labelled only at powers of ten; the 2…9 positions between them are
+    drawn as unlabelled minor gridlines. Tick positions are the true values."""
+    vals = _positive(values)
+    upd = dict(title=title, type='log', gridcolor='#DDDDDD', griddash='dash')
+    if vals:
+        lo = int(np.floor(np.log10(min(vals))))
+        hi = int(np.ceil(np.log10(max(vals))))
+        if hi == lo:
+            hi += 1
+        ks = list(range(lo, hi + 1))
+        upd.update(tickmode='array', tickvals=[10.0 ** k for k in ks],
+                   ticktext=[_pow10_text(k) for k in ks], range=[lo - 0.2, hi + 0.2],
+                   minor=dict(tickmode='array',
+                              tickvals=[m * 10.0 ** k for k in ks[:-1] for m in range(2, 10)],
+                              showgrid=True, gridcolor='#EEEEEE', ticks=''))
+    (fig.update_xaxes if axis == 'x' else fig.update_yaxes)(**upd)
+
+
+# Runtime is drawn in hours; ticks sit at readable time units (true positions).
+RUNTIME_TICKS = [(1 / 3.6e9, '1 µs'), (1 / 3.6e6, '1 ms'), (1 / 3600, '1 s'), (1 / 60, '1 min'),
+                 (1.0, '1 hour'), (24.0, '1 day'), (24.0 * 30, '30 days'),
+                 (8766.0, '1 year'), (87660.0, '10 years'), (876600.0, '100 years')]
+
+
+def runtime_axis(fig, axis, values, title='Runtime'):
+    vals = _positive(values)
+    upd = dict(title=f"{title} (log scale)", type='log', gridcolor='#DDDDDD', griddash='dash')
+    if vals:
+        lo, hi = min(vals), max(vals)
+        below = [t for t in RUNTIME_TICKS if t[0] <= lo]
+        above = [t for t in RUNTIME_TICKS if t[0] >= hi]
+        start = RUNTIME_TICKS.index(below[-1]) if below else 0
+        end = RUNTIME_TICKS.index(above[0]) if above else len(RUNTIME_TICKS) - 1
+        ticks = RUNTIME_TICKS[start:end + 1]
+        upd.update(tickmode='array', tickvals=[t[0] for t in ticks],
+                   ticktext=[t[1] for t in ticks],
+                   range=[np.log10(min(lo, ticks[0][0])) - 0.2,
+                          np.log10(max(hi, ticks[-1][0])) + 0.2])
+    (fig.update_xaxes if axis == 'x' else fig.update_yaxes)(**upd)
+
+
+def year_axis(fig, axis, years):
+    """Publication years as whole numbers only."""
+    ys = [int(y) for y in years if y is not None]
+    upd = dict(title='Year', gridcolor='#DDDDDD', griddash='dash', tickformat='d')
+    if ys:
+        span = max(ys) - min(ys)
+        step = 1 if span <= 12 else 2 if span <= 24 else 5
+        upd.update(tickmode='linear', tick0=min(ys) - min(ys) % step, dtick=step,
+                   range=[min(ys) - 0.7, max(ys) + 0.7])
+    (fig.update_xaxes if axis == 'x' else fig.update_yaxes)(**upd)
+
+
+def linear_axis(fig, axis, title, suffix=''):
+    (fig.update_xaxes if axis == 'x' else fig.update_yaxes)(
+        title=title, type='linear', gridcolor='#DDDDDD', griddash='dash',
+        exponentformat='none', separatethousands=True, ticksuffix=suffix)
 
 
 def page_algorithms(dm: DataManager):
@@ -657,10 +767,14 @@ def page_algorithms(dm: DataManager):
             "| Data Type | **Experimental** — measured on a real device · **Theoretical "
             "estimate** — resources calculated under stated assumptions · **Simulation** — "
             "algorithm performance simulated on a modelled platform |\n"
-            "| Platform | One of the four platforms; **Generic** = no specific platform "
-            "(theory/simulation only) |\n"
-            "| Physical Qubit Count | Size of the real device measured (Experimental only) |\n"
-            "| Problem Size | Shor / QPE → bits · QAOA → nodes · Grover / VQE → qubits |\n"
+            "| Platform | One of the four hardware platforms |\n"
+            f"| {DEVICE_QUBITS_LABEL} | Stored as *Physical Qubit Count*: the number of "
+            "working qubits of the real device in the experiment, as the paper reports it "
+            "(photons for photonics). Experimental papers only. It is **not** the problem size, "
+            "and it is not necessarily the number of qubits the algorithm itself used — the "
+            "database does not store that number separately |\n"
+            "| Problem Size | Size of the computational problem: Shor / QPE → bits · "
+            "QAOA → nodes · Grover / VQE → qubits |\n"
             "| Logical Qubits Required | Error-corrected qubits the algorithm needs, as "
             "calculated by the paper |\n"
             "| Physical Qubits Required | Real qubits needed, including error-correction "
@@ -674,11 +788,7 @@ def page_algorithms(dm: DataManager):
             "the database, and a paper that is also in a hardware database keeps its hardware "
             "values there. This page joins them by paper title: every count below is of "
             "papers, and the hardware values of a linked paper are shown from its hardware "
-            "database (marked *linked*).\n\n"
-            f"**Exact classical simulation** is computed by the site: simulating *n* qubits "
-            f"exactly needs 2ⁿ × 16 bytes — about 18 petabytes at n = {EXACT_SIM_LIMIT}. "
-            f"A device with ≤ {EXACT_SIM_LIMIT} qubits can be reproduced exactly on a "
-            "classical computer."
+            "database (marked *linked*)."
         )
 
     df = dm.algo_merged()
@@ -688,8 +798,9 @@ def page_algorithms(dm: DataManager):
     df['Algorithm Group'] = df['Algorithm'].apply(algorithm_group)
     df['Data Type'] = df['Data Type'].fillna('')
     df['Experimental'] = df['Data Type'] == 'Experimental'
+    df = df[df['Platform'].isin(ALGO_PLATFORMS)]  # four hardware platforms only
 
-    # ── Filters ──────────────────────────────────────────────────────────────
+    # ── Filters (apply to every tab) ─────────────────────────────────────────
     f1, f2, f3 = st.columns(3)
     algos = f1.multiselect("Algorithms", ALGO_GROUPS, default=ALGO_GROUPS, key='al_algos')
     plats = f2.multiselect("Platforms", ALGO_PLATFORMS, default=ALGO_PLATFORMS, key='al_plats')
@@ -706,87 +817,11 @@ def page_algorithms(dm: DataManager):
     c[2].metric("Experimental Papers", sub.loc[sub['Experimental'], 'Paper Key'].nunique())
     c[3].metric("Also in a Hardware DB", sub.loc[sub['Hardware DB'] != '', 'Paper Key'].nunique())
 
-    # ── Coverage matrix ──────────────────────────────────────────────────────
-    st.subheader("Coverage: Algorithm × Platform")
-    cov = sub.drop_duplicates(['Paper Key', 'Algorithm Group', 'Platform'])
-    matrix = pd.crosstab(cov['Algorithm Group'], cov['Platform']).reindex(
-        index=ALGO_GROUPS, columns=ALGO_PLATFORMS, fill_value=0)
-    fig = go.Figure(go.Heatmap(
-        z=matrix.values, x=[_plat_short(p) for p in ALGO_PLATFORMS], y=ALGO_GROUPS,
-        text=matrix.values, texttemplate="%{text}", colorscale='Blues', showscale=False,
-        hovertemplate="%{y} on %{x}: %{z} paper(s)<extra></extra>"))
-    fig.update_yaxes(autorange='reversed')
-    fig.update_layout(height=360, margin=dict(t=20, b=20))
-    st.plotly_chart(fig, use_container_width=True)
-    st.caption("Number of papers in each cell (follows the filters above). An empty cell means "
-               "nothing has been added yet, not that the algorithm cannot run on that platform.")
-
-    # ── Papers table (one row per paper) ─────────────────────────────────────
-    st.subheader("Papers")
-    papers = _papers_table(sub)
-    st.dataframe(papers, use_container_width=True, height=400, hide_index=True,
-                 column_config={"URL": st.column_config.LinkColumn("URL"),
-                                "Physical Qubit Count": st.column_config.NumberColumn(format="%d")})
-
-    # ── Paper details (all rows of one paper, merged) ────────────────────────
-    st.subheader("🔎 Paper Details")
-    st.caption("Everything recorded about one paper, from every row and database it appears in.")
-    titles = [str(t) for t in papers['Paper Title']]
-    pick = st.selectbox("Paper", titles, key='al_detail_paper')
-    key = sub[sub['Paper Title'].astype(str) == pick]['Paper Key'].iloc[0]
-    rows = sub[sub['Paper Key'] == key]
-    first = rows.iloc[0]
-    meta_cols = st.columns(4)
-    meta_cols[0].markdown(f"**Year**  \n{int_text(first.get('Year')) or '—'}")
-    meta_cols[1].markdown(f"**Platform**  \n{_join_unique(rows['Platform'])}")
-    meta_cols[2].markdown(f"**Journal**  \n{_join_unique(rows['Journal']) or '—'}")
-    hw_db = _join_unique(rows['Hardware DB'])
-    meta_cols[3].markdown(f"**Also in hardware DB**  \n{(hw_db + '.xlsx') if hw_db else 'No'}")
-    st.markdown(f"**Authors:** {first.get('Authors', '') if not is_empty(first.get('Authors')) else '—'}  \n"
-                f"**Institution:** {first.get('Research Group / Institution', '') if not is_empty(first.get('Research Group / Institution')) else '—'}")
-    url = _join_unique(rows['URL'])
-    if url:
-        st.markdown(f"**URL:** {url}")
-
-    st.markdown("**Algorithm resources**")
-    res = []
-    for _, r in rows.iterrows():
-        res.append({'Data Type': r.get('Data Type'),
-                    'Algorithm': r.get('Algorithm') if not is_empty(r.get('Algorithm')) else '—',
-                    'Problem Size': r.get('Problem Size') if not is_empty(r.get('Problem Size')) else '',
-                    'Physical Qubit Count': int_text(r.get('Physical Qubit Count')),
-                    'Logical Qubits Required': int_text(r.get('Logical Qubits Required')),
-                    'Physical Qubits Required': int_text(r.get('Physical Qubits Required')),
-                    'Runtime': r.get('Runtime') if not is_empty(r.get('Runtime')) else ''})
-    st.dataframe(pd.DataFrame(res), use_container_width=True, hide_index=True,
-                 key='al_detail_res')
-
-    st.markdown("**Hardware & noise**")
-    noise_rows, seen = [], set()
-    for _, r in rows.iterrows():
-        srcs = r.get('Value Source') or {}
-        for col in ALGO_HW_COLS + ALGO_PHOTONIC_COLS:
-            v = r.get(col)
-            if is_empty(v) or (r.get('Data Type'), col, str(v)) in seen:
-                continue
-            seen.add((r.get('Data Type'), col, str(v)))
-            sc = get_score(str(v))
-            noise_rows.append({
-                'Data Type': r.get('Data Type'), 'Parameter': col, 'Value': str(v),
-                'Score': sc,
-                'Kind': 'Measured' if sc is not None else 'Assumed by the paper (not scored)',
-                'Deducted for': deductions_text(str(v)),
-                'Source': srcs.get(col, 'Algorithms & Noise.xlsx'),
-            })
-    if noise_rows:
-        st.dataframe(pd.DataFrame(noise_rows), use_container_width=True, hide_index=True,
-                     key='al_detail_noise')
-    else:
-        st.info("No hardware or noise values recorded for this paper.")
-
     # ── Scatter helper: color = platform, shape = algorithm, filled = experimental
-    def scatter(fig, data, xy_fn, hover_fn):
-        n = 0
+    def scatter(fig, data, xy_fn, hover_fn, log_x=False, log_y=False):
+        """Adds the points; returns (number drawn, number left out because a value
+        is zero or negative on a log axis)."""
+        n = dropped = 0
         for p in ALGO_PLATFORMS:
             for g in ALGO_GROUPS:
                 for experimental in (True, False):
@@ -796,6 +831,9 @@ def page_algorithms(dm: DataManager):
                     for _, r in pts.iterrows():
                         xy = xy_fn(r)
                         if xy is None or None in xy:
+                            continue
+                        if (log_x and xy[0] <= 0) or (log_y and xy[1] <= 0):
+                            dropped += 1
                             continue
                         xs.append(xy[0])
                         ys.append(xy[1])
@@ -813,144 +851,367 @@ def page_algorithms(dm: DataManager):
                                               width=1.5)),
                         customdata=hover,
                         hovertemplate="%{customdata}<extra></extra>"))
-        return n
+        return n, dropped
 
     def base_hover(r):
-        return (f"<b>{textwrap.shorten(str(r.get('Paper Title', '')), 90)}</b><br>"
-                f"{r.get('Algorithm') if not is_empty(r.get('Algorithm')) else '—'} · "
-                f"{r.get('Data Type', '')} · {int_text(r.get('Year'))}")
+        return paper_hover(
+            r.get('Paper Title', ''), r.get('Authors'),
+            f"{r.get('Algorithm') if not is_empty(r.get('Algorithm')) else '—'} · "
+            f"{r.get('Data Type', '')} · {_plat_short(r.get('Platform'))} · "
+            f"{int_text(r.get('Year'))}")
 
-    def style(fig, xt, yt, log_y=False, log_x=False):
-        fig.update_xaxes(title=xt, gridcolor='#DDDDDD', griddash='dash',
-                         type='log' if log_x else None)
-        fig.update_yaxes(title=yt, gridcolor='#DDDDDD', griddash='dash',
-                         type='log' if log_y else None)
+    def show(fig, dropped=0):
         fig.update_layout(height=480, plot_bgcolor='#F9F9F9')
-
-    st.caption("In all charts below: color = platform, shape = algorithm. Filled markers were "
-               "measured on a real device (Experimental); hollow markers are theoretical "
-               "estimates or simulations.")
-
-    # ── Resource estimates ───────────────────────────────────────────────────
-    st.subheader("Resource Estimates")
-    st.caption("What the papers calculate an algorithm needs. Runtime is drawn in hours only "
-               "so papers share one axis; the database keeps each paper's own unit.")
-    RES_Y = {
-        'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
-        'Logical Qubits Required': lambda r: int_value(r.get('Logical Qubits Required')),
-        'Runtime (hours)': lambda r: runtime_hours(r.get('Runtime')),
-    }
-    RES_X = {
-        'Year': lambda r: first_number(r.get('Year')),
-        'Problem Size': lambda r: (parse_plain(r.get('Problem Size')) or (None,))[0],
-        'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
-    }
-    r1, r2 = st.columns(2)
-    y_label = r1.selectbox("Show", list(RES_Y), key='al_res_y')
-    x_label = r2.selectbox("Against", [x for x in RES_X if x != y_label], key='al_res_x')
-
-    def res_hover(r):
-        parts = [f"{c}: {int_text(r.get(c)) if 'Qubits' in c else r.get(c)}"
-                 for c in ('Problem Size', 'Logical Qubits Required',
-                           'Physical Qubits Required', 'Runtime')
-                 if not is_empty(r.get(c))]
-        return base_hover(r) + "<br>" + "<br>".join(parts)
-
-    fig = go.Figure()
-    if scatter(fig, sub, lambda r: (RES_X[x_label](r), RES_Y[y_label](r)), res_hover):
-        style(fig, x_label, y_label, log_y=True,
-              log_x=x_label in ('Physical Qubits Required', 'Problem Size'))
         st.plotly_chart(fig, use_container_width=True)
-    else:
-        st.info("No entry reports both of these values.")
+        if dropped:
+            st.caption(f"{dropped} entr{'y' if dropped == 1 else 'ies'} with a zero or negative "
+                       "value cannot be drawn on a logarithmic axis and are not shown.")
+
+    def xs_of(data, fn):
+        return [v for v in (fn(r) for _, r in data.iterrows()) if v is not None]
+
+    legend_note = ("Color = platform, shape = algorithm. Filled markers were measured on a real "
+                   "device (Experimental); hollow markers are theoretical estimates or "
+                   "simulations.")
+
+    tabs = st.tabs(["Coverage", "Papers", "Paper Details", "Resource Estimates",
+                    "Device Size", "Problem Size", "Hardware & Noise"])
+
+    # ── Coverage matrix ──────────────────────────────────────────────────────
+    with tabs[0]:
+        st.subheader("Coverage: Algorithm × Platform")
+        approved = sub[sub['Algorithm Group'] != NO_ALGORITHM]
+        cov = approved.drop_duplicates(['Paper Key', 'Algorithm Group', 'Platform'])
+        rows_shown = [a for a in ALGORITHMS if a in algos]
+        matrix = pd.crosstab(cov['Algorithm Group'], cov['Platform']).reindex(
+            index=rows_shown, columns=ALGO_PLATFORMS, fill_value=0)
+        titles = [["<br>".join(
+            "• " + textwrap.shorten(str(t), 80)
+            for t in cov[(cov['Algorithm Group'] == a) & (cov['Platform'] == p)]['Paper Title'])
+            or 'No papers' for p in ALGO_PLATFORMS] for a in rows_shown]
+        if rows_shown:
+            fig = go.Figure(go.Heatmap(
+                z=matrix.values, x=[_plat_short(p) for p in ALGO_PLATFORMS], y=rows_shown,
+                text=matrix.values, texttemplate="%{text}", colorscale='Blues', showscale=False,
+                customdata=titles,
+                hovertemplate="<b>%{y} on %{x}: %{z} paper(s)</b><br>%{customdata}<extra></extra>"))
+            fig.update_yaxes(autorange='reversed')
+            fig.update_layout(height=340, margin=dict(t=20, b=20))
+            st.plotly_chart(fig, use_container_width=True)
+            st.caption("Number of papers in each cell (follows the filters above). A paper is "
+                       "counted once per cell; a paper with two approved algorithms appears in "
+                       "both rows. An empty cell means nothing has been added yet, not that the "
+                       "algorithm cannot run on that platform. Hover a cell for its papers; "
+                       "authors and all details are in the Paper Details tab.")
+        none = sub[sub['Algorithm Group'] == NO_ALGORITHM].drop_duplicates('Paper Key')
+        if not none.empty:
+            st.markdown(f"**Papers without an approved algorithm ({len(none)})**")
+            st.caption("Kept in the database for their hardware data. The paper's algorithm is "
+                       "not one of the five approved algorithms, so it is not counted in the "
+                       "matrix above.")
+            st.dataframe(none[['Paper Title', 'Authors', 'Year', 'Platform', 'Data Type']],
+                         use_container_width=True, hide_index=True, key='al_no_algo')
+
+    # ── Papers table (one row per paper) ─────────────────────────────────────
+    papers = _papers_table(sub)
+    with tabs[1]:
+        st.subheader("Papers")
+        st.dataframe(papers, use_container_width=True, height=440, hide_index=True,
+                     column_config={"URL": st.column_config.LinkColumn("URL"),
+                                    DEVICE_QUBITS_LABEL: st.column_config.NumberColumn(
+                                        format="%d",
+                                        help="Qubits of the real device in the experiment, as "
+                                             "reported (not the problem size)")})
+
+    # ── Paper details (all rows of one paper, merged) ────────────────────────
+    with tabs[2]:
+        st.subheader("🔎 Paper Details")
+        st.caption("Everything recorded about one paper, from every row and database it "
+                   "appears in.")
+        titles = [str(t) for t in papers['Paper Title']]
+        pick = st.selectbox("Paper", titles, key='al_detail_paper')
+        key = sub[sub['Paper Title'].astype(str) == pick]['Paper Key'].iloc[0]
+        rows = sub[sub['Paper Key'] == key]
+        first = rows.iloc[0]
+        meta_cols = st.columns(4)
+        meta_cols[0].markdown(f"**Year**  \n{int_text(first.get('Year')) or '—'}")
+        meta_cols[1].markdown(f"**Platform**  \n{_join_unique(rows['Platform'])}")
+        meta_cols[2].markdown(f"**Journal**  \n{_join_unique(rows['Journal']) or '—'}")
+        hw_db = _join_unique(rows['Hardware DB'])
+        meta_cols[3].markdown(f"**Also in hardware DB**  \n{(hw_db + '.xlsx') if hw_db else 'No'}")
+        st.markdown(f"**Authors:** {first.get('Authors', '') if not is_empty(first.get('Authors')) else '—'}  \n"
+                    f"**Institution:** {first.get('Research Group / Institution', '') if not is_empty(first.get('Research Group / Institution')) else '—'}")
+        url = _join_unique(rows['URL'])
+        if url:
+            st.markdown(f"**URL:** {url}")
+
+        st.markdown("**Algorithm resources**")
+        res = []
+        for _, r in rows.iterrows():
+            res.append({'Data Type': r.get('Data Type'),
+                        'Algorithm': r.get('Algorithm') if not is_empty(r.get('Algorithm')) else '—',
+                        'Problem Size': r.get('Problem Size') if not is_empty(r.get('Problem Size')) else '',
+                        DEVICE_QUBITS_LABEL: int_text(r.get('Physical Qubit Count')),
+                        'Logical Qubits Required': int_text(r.get('Logical Qubits Required')),
+                        'Physical Qubits Required': int_text(r.get('Physical Qubits Required')),
+                        'Runtime': r.get('Runtime') if not is_empty(r.get('Runtime')) else ''})
+        st.dataframe(pd.DataFrame(res), use_container_width=True, hide_index=True,
+                     key='al_detail_res')
+        st.caption(f"{DEVICE_QUBITS_LABEL} = qubits of the real device in the experiment, as "
+                   "reported. Problem Size = size of the computational problem. Logical / "
+                   "Physical Qubits Required = resources the paper calculates the algorithm "
+                   "needs. The number of qubits the algorithm itself used is not stored "
+                   "separately.")
+
+        st.markdown("**Hardware & noise**")
+        noise_rows, seen = [], set()
+        for _, r in rows.iterrows():
+            srcs = r.get('Value Source') or {}
+            dt = r.get('Data Type')
+            for col in ALGO_HW_COLS + ALGO_PHOTONIC_COLS:
+                v = r.get(col)
+                if is_empty(v) or (dt, col, str(v)) in seen:
+                    continue
+                seen.add((dt, col, str(v)))
+                sc = get_score(str(v))
+                if col in srcs:
+                    origin = "Measured in this paper (Experimental) — linked by paper title"
+                elif dt == 'Experimental':
+                    origin = ("Measured in this paper (Experimental)" if sc is not None
+                              else "Reported in this paper (Experimental), not scored")
+                elif dt == 'Theoretical estimate':
+                    origin = "Assumed input of this paper's theoretical estimate"
+                elif dt == 'Simulation':
+                    origin = "Assumed input of this paper's simulation"
+                else:
+                    origin = "Not recorded"
+                noise_rows.append({
+                    'Parameter': col, 'Value (unit, score)': str(v),
+                    'Unit shown in charts': ALGO_NOISE_UNITS.get(col, ''),
+                    'Origin': origin, 'Score': sc,
+                    'Deducted for': deductions_text(str(v)),
+                    'Stored in': srcs.get(col, 'Algorithms & Noise.xlsx').replace('linked from ', ''),
+                })
+        if noise_rows:
+            st.dataframe(pd.DataFrame(noise_rows), use_container_width=True, hide_index=True,
+                         key='al_detail_noise')
+            st.caption("Origin says whether a value was measured in this paper or assumed by a "
+                       "theoretical estimate or simulation. Measurement conditions are not "
+                       "recorded as separate fields — any conditions the extraction kept are part "
+                       "of the value text; otherwise see the paper. Different parameters were "
+                       "not necessarily measured simultaneously or on the same qubits.")
+        else:
+            st.info("No hardware or noise values recorded for this paper.")
+
+    # ── Published resource estimates ─────────────────────────────────────────
+    with tabs[3]:
+        st.subheader("Published Resource Estimates")
+        st.caption("Resources that theoretical papers calculate an algorithm would need — the "
+                   "papers' own published numbers, **not** calculations by our Digital Twin. "
+                   "Only *Theoretical estimate* entries are drawn (runtimes of experiments are "
+                   "in Paper Details). Each estimate rests on its own assumptions: problem size, "
+                   "algorithm variant, error-correction code, physical error rate, target success "
+                   "probability and architecture. The database does not record the code, "
+                   "variant or error-rate assumptions — see each paper. Estimates made under "
+                   "different assumptions are **not directly comparable**, and a lower number "
+                   "does not by itself make one platform better.")
+        est = sub[sub['Data Type'] == 'Theoretical estimate']
+        RES_Y = {
+            'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
+            'Logical Qubits Required': lambda r: int_value(r.get('Logical Qubits Required')),
+            'Runtime': lambda r: runtime_hours(r.get('Runtime')),
+        }
+        RES_X = {
+            'Year': lambda r: first_number(r.get('Year')),
+            'Problem Size': lambda r: (parse_plain(r.get('Problem Size')) or (None,))[0],
+            'Physical Qubits Required': lambda r: int_value(r.get('Physical Qubits Required')),
+        }
+        r1, r2, r3 = st.columns(3)
+        y_label = r1.selectbox("Show", list(RES_Y), key='al_res_y')
+        x_label = r2.selectbox("Against", [x for x in RES_X if x != y_label], key='al_res_x')
+        present = [a for a in ALGORITHMS if a in set(est['Algorithm Group'])]
+        # Problem Size has a different unit per algorithm → one algorithm at a time
+        algo_opts = present if x_label == 'Problem Size' else ['All algorithms'] + present
+        res_algo = r3.selectbox("Algorithm", algo_opts or ['—'], key='al_res_algo')
+        if res_algo in ALGORITHMS:
+            est = est[est['Algorithm Group'] == res_algo]
+        sizes = sorted({str(v) for v in est['Problem Size'] if not is_empty(v)},
+                       key=lambda s: (parse_plain(s) or (0,))[0])
+        if sizes:
+            pick_sizes = st.multiselect("Problem Size", sizes, default=sizes, key='al_res_sizes',
+                                        help="Keep only estimates for the same problem size to "
+                                             "compare like with like.")
+            est = est[est['Problem Size'].astype(str).isin(pick_sizes)
+                      | est['Problem Size'].apply(is_empty)]
+
+        def res_hover(r):
+            parts = [f"{c}: {int_text(r.get(c)) if 'Qubits' in c else r.get(c)}"
+                     if not is_empty(r.get(c)) else f"{c}: not reported"
+                     for c in ('Problem Size', 'Logical Qubits Required',
+                               'Physical Qubits Required', 'Runtime')]
+            return (base_hover(r) + "<br>" + "<br>".join(parts) +
+                    "<br><i>QEC code, error rate, variant: not recorded — see paper</i>")
+
+        log_x = x_label in ('Physical Qubits Required', 'Problem Size')
+        fig = go.Figure()
+        n, dropped = scatter(fig, est, lambda r: (RES_X[x_label](r), RES_Y[y_label](r)),
+                             res_hover, log_x=log_x, log_y=True)
+        if n:
+            xs = xs_of(est, RES_X[x_label])
+            ys = xs_of(est, RES_Y[y_label])
+            if x_label == 'Year':
+                year_axis(fig, 'x', xs)
+            else:
+                unit = f" ({PROBLEM_SIZE_UNIT[res_algo]})" if x_label == 'Problem Size' else ''
+                log_axis(fig, 'x', xs, f"{x_label}{unit} (log scale)")
+            if y_label == 'Runtime':
+                runtime_axis(fig, 'y', ys)
+            else:
+                log_axis(fig, 'y', ys, f"{y_label} (log scale)")
+            show(fig, dropped)
+            st.caption("Runtime is drawn on one time axis so papers can share it; hover shows "
+                       "each paper's own value and unit, which is what the database keeps.")
+        else:
+            st.info("No theoretical estimate reports both of these values for this selection.")
 
     # ── Device size over time ────────────────────────────────────────────────
-    st.subheader("Device Size Over Time")
-    st.caption(f"Physical Qubit Count of the devices measured in Experimental papers. The "
-               f"dashed line is the exact classical simulation limit ({EXACT_SIM_LIMIT} qubits).")
-    dev = sub[sub['Experimental']].drop_duplicates(['Paper Key', 'Algorithm Group'])
-    fig = go.Figure()
-    if scatter(fig, dev,
-               lambda r: (first_number(r.get('Year')), int_value(r.get('Physical Qubit Count'))),
-               lambda r: base_hover(r) + f"<br>{int_text(r.get('Physical Qubit Count'))} qubits"
-                         f"<br>{exact_simulation_status(int_value(r.get('Physical Qubit Count')))}"):
-        years = [first_number(y) for y in dev['Year'] if first_number(y) is not None]
-        if years:
-            # a line trace, not add_hline: hline positions on a log axis are in log units
-            fig.add_trace(go.Scatter(
-                x=[min(years) - 1, max(years) + 1], y=[EXACT_SIM_LIMIT] * 2, mode='lines',
-                line=dict(color='#B23A3A', dash='dash'),
-                name=f'Exact classical simulation limit ({EXACT_SIM_LIMIT} qubits)',
-                hoverinfo='skip'))
-        style(fig, 'Year', 'Physical Qubit Count', log_y=True)
-        st.plotly_chart(fig, use_container_width=True)
-    else:
-        st.info("No Experimental entry reports both a year and a qubit count.")
+    with tabs[4]:
+        st.subheader("Experimental Device Size Over Time")
+        st.caption(f"{DEVICE_QUBITS_LABEL}: the working qubits of the real device in each "
+                   "Experimental paper, as the paper reports it (photons for photonics). This is "
+                   "the hardware, not the problem size; the algorithm itself may have used fewer "
+                   "qubits, which the database does not store separately. " + legend_note)
+        dev = sub[sub['Experimental']].drop_duplicates(['Paper Key', 'Algorithm Group'])
+        fig = go.Figure()
+        n, dropped = scatter(
+            fig, dev,
+            lambda r: (first_number(r.get('Year')), int_value(r.get('Physical Qubit Count'))),
+            lambda r: base_hover(r) + f"<br>Device: {int_text(r.get('Physical Qubit Count'))} "
+                                      f"qubits" + (f" · Problem Size: {r.get('Problem Size')}"
+                                                   if not is_empty(r.get('Problem Size')) else ''),
+            log_y=True)
+        if n:
+            year_axis(fig, 'x', xs_of(dev, lambda r: first_number(r.get('Year'))))
+            log_axis(fig, 'y', xs_of(dev, lambda r: int_value(r.get('Physical Qubit Count'))),
+                     f"{DEVICE_QUBITS_LABEL} (log scale)")
+            show(fig, dropped)
+        else:
+            st.info("No Experimental entry reports both a year and a device qubit count.")
 
     # ── Problem size over time ───────────────────────────────────────────────
-    st.subheader("Problem Size Over Time")
-    present = [a for a in ALGORITHMS if a in set(sub['Algorithm Group'])]
-    if present:
-        algo = st.selectbox("Algorithm", present, key='al_ps_algo')
-        unit = PROBLEM_SIZE_UNIT[algo]
-        st.caption(f"{algo} problem size is measured in {unit}.")
-        fig = go.Figure()
-        ps = sub[sub['Algorithm Group'] == algo]
-        if scatter(fig, ps,
-                   lambda r: (first_number(r.get('Year')),
-                              (parse_plain(r.get('Problem Size')) or (None,))[0]),
-                   lambda r: base_hover(r) + f"<br>Problem Size: {r.get('Problem Size')}"):
-            style(fig, 'Year', f'Problem Size ({unit})', log_y=(algo == 'Shor'))
-            st.plotly_chart(fig, use_container_width=True)
+    with tabs[5]:
+        st.subheader("Problem Size Over Time")
+        present = [a for a in ALGORITHMS if a in set(sub['Algorithm Group'])]
+        if not present:
+            st.info("No approved algorithm in this selection.")
         else:
-            st.info(f"No {algo} entry reports a problem size.")
+            algo = st.selectbox("Algorithm", present, key='al_ps_algo')
+            unit = PROBLEM_SIZE_UNIT[algo]
+            st.caption(
+                f"{algo} problem size is measured in **{unit}**. " + legend_note + " The two are "
+                "**different kinds of evidence**: a filled marker is a problem that was actually "
+                "run on hardware — often a small or *compiled* (simplified) version of the "
+                "algorithm; a hollow marker is a size that a paper calculated or simulated and "
+                "that has **not** been run on hardware. A hollow marker at a large size does "
+                "not mean that size has been demonstrated.")
+            fig = go.Figure()
+            ps = sub[sub['Algorithm Group'] == algo]
+            size_fn = lambda r: (parse_plain(r.get('Problem Size')) or (None,))[0]
+
+            def ps_hover(r):
+                compiled = ('<br><i>Title states a compiled version of the algorithm</i>'
+                            if 'compiled' in str(r.get('Paper Title', '')).lower() else '')
+                return base_hover(r) + f"<br>Problem Size: {r.get('Problem Size')}" + compiled
+
+            log_y = algo == 'Shor'
+            n, dropped = scatter(fig, ps, lambda r: (first_number(r.get('Year')), size_fn(r)),
+                                 ps_hover, log_y=log_y)
+            if n:
+                year_axis(fig, 'x', xs_of(ps, lambda r: first_number(r.get('Year'))))
+                if log_y:
+                    log_axis(fig, 'y', xs_of(ps, size_fn), f"Problem Size ({unit}, log scale)")
+                else:
+                    linear_axis(fig, 'y', f"Problem Size ({unit})")
+                show(fig, dropped)
+            else:
+                st.info(f"No {algo} entry reports a problem size.")
 
     # ── Noise: algorithm papers vs. hardware papers ──────────────────────────
-    st.subheader("Hardware & Noise: Algorithm Papers vs. Hardware-Characterization Papers")
-    st.caption("For each platform: the values of devices in Algorithm & Noise papers (measured, "
-               "Experimental — including values linked from a hardware database), the hardware "
-               "values that Theoretical-estimate / Simulation papers assume, and the values in "
-               "the hardware-characterization databases. Each paper is counted once.")
-    noise_cols = [c for c in ALGO_HW_COLS + ALGO_PHOTONIC_COLS if c in sub.columns]
-    param = st.selectbox("Parameter", noise_cols,
-                         index=noise_cols.index('Two-Qubit Gate Fidelity')
-                         if 'Two-Qubit Gate Fidelity' in noise_cols else 0, key='al_noise_param')
-    unit = ALGO_NOISE_UNITS.get(param, '')
-    hw_plats = [p for p in plats if p in PLATFORMS]
-    # papers already in a hardware DB are drawn there, not twice
-    hw_vals = dm.get_param_values(hw_plats, PARAM_KW.get(param, param), unit) \
-        if unit in ('µs', '%') else {}
-    groups = {'Hardware-characterization papers': ([], [], '#90A4AE'),
-              'Algorithm papers (measured)': ([], [], '#FB8C00'),
-              'Algorithm papers (assumed)': ([], [], '#FFE0B2')}
-    for p in hw_plats:
-        for v in hw_vals.get(p, []):
-            groups['Hardware-characterization papers'][0].append(_plat_short(p))
-            groups['Hardware-characterization papers'][1].append(v)
-    one_per_paper = sub.drop_duplicates(['Paper Key', 'Data Type', 'Platform'])
-    for _, r in one_per_paper.iterrows():
-        v = noise_value(r.get(param), unit)
-        if v is None:
-            continue
-        measured = r['Experimental'] and get_score(str(r.get(param))) is not None
-        if r['Experimental'] and r.get('Hardware DB'):
-            continue  # same paper already counted in the hardware-database box
-        g = 'Algorithm papers (measured)' if measured else 'Algorithm papers (assumed)'
-        groups[g][0].append(_plat_short(r['Platform']))
-        groups[g][1].append(v)
-    if any(groups[g][1] for g in groups if g != 'Hardware-characterization papers'):
-        fig = go.Figure()
-        for name, (xs, ys, color) in groups.items():
-            if ys:
-                fig.add_trace(go.Box(x=xs, y=ys, name=name, marker_color=color,
-                                     boxpoints='all', jitter=0.3))
-        log_y = unit == 'µs'
-        fig.update_layout(boxmode='group', height=480, plot_bgcolor='#F9F9F9')
-        fig.update_yaxes(title=f"{param} ({unit})", gridcolor='#DDDDDD', griddash='dash',
-                         type='log' if log_y else None)
-        st.plotly_chart(fig, use_container_width=True)
-    else:
-        st.info(f"No Algorithms & Noise entry reports {param} for this selection.")
+    with tabs[6]:
+        st.subheader("Hardware & Noise: Algorithm Papers vs. Hardware-Characterization Papers")
+        st.caption("Purpose: to see whether the hardware that algorithm papers ran on, or "
+                   "assumed in their estimates, matches what hardware-characterization papers "
+                   "have measured. For each platform, three groups: values in the "
+                   "hardware-characterization databases, values measured on the device in "
+                   "Experimental algorithm papers, and hardware values that Theoretical-estimate "
+                   "/ Simulation papers assume. Each paper is counted once; a paper that is also "
+                   "in a hardware database is drawn there only.")
+        noise_cols = [c for c in ALGO_HW_COLS + ALGO_PHOTONIC_COLS if c in sub.columns]
+        param = st.selectbox("Parameter", noise_cols,
+                             index=noise_cols.index('Two-Qubit Gate Fidelity')
+                             if 'Two-Qubit Gate Fidelity' in noise_cols else 0,
+                             key='al_noise_param')
+        unit = ALGO_NOISE_UNITS.get(param, '')
+        hw_plats = [p for p in plats if p in PLATFORMS]
+        groups = {'Hardware-characterization papers': ([], [], [], '#90A4AE'),
+                  'Algorithm papers (measured)': ([], [], [], '#FB8C00'),
+                  'Algorithm papers (assumed)': ([], [], [], '#FFCC80')}
+
+        def add(g, plat, v, hover):
+            groups[g][0].append(_plat_short(plat))
+            groups[g][1].append(v)
+            groups[g][2].append(hover)
+
+        if unit in ('µs', '%'):
+            for p in hw_plats:
+                hdf = dm.dfs.get(p, pd.DataFrame())
+                col = dm.match_col(hdf, PARAM_KW.get(param, param)) if not hdf.empty else None
+                if not col:
+                    continue
+                for _, hr in hdf.iterrows():
+                    v = extract_numeric(hr.get(col), as_unit=unit)
+                    if v is not None:
+                        add('Hardware-characterization papers', p, v,
+                            paper_hover(hr.get('Paper Title', ''), hr.get('Authors'),
+                                        f"{_plat_short(p)} · {int_text(hr.get('Year'))} · "
+                                        f"hardware database<br>{param}: {fmt_value(v, unit)}"))
+        one_per_paper = sub.drop_duplicates(['Paper Key', 'Data Type', 'Platform'])
+        for _, r in one_per_paper.iterrows():
+            v = noise_value(r.get(param), unit)
+            if v is None:
+                continue
+            measured = r['Experimental'] and get_score(str(r.get(param))) is not None
+            if r['Experimental'] and r.get('Hardware DB'):
+                continue  # same paper already counted in the hardware-database box
+            g = 'Algorithm papers (measured)' if measured else 'Algorithm papers (assumed)'
+            add(g, r['Platform'], v, base_hover(r) + f"<br>{param}: {r.get(param)}")
+        if any(groups[g][1] for g in groups if g != 'Hardware-characterization papers'):
+            fig = go.Figure()
+            all_vals = []
+            for name, (xs, ys, hv, color) in groups.items():
+                if ys:
+                    all_vals += ys
+                    fig.add_trace(go.Box(x=xs, y=ys, name=name, marker_color=color,
+                                         boxpoints='all', jitter=0.3, pointpos=0,
+                                         customdata=hv, hoveron='points',
+                                         hovertemplate="%{customdata}<extra></extra>"))
+            fig.update_layout(boxmode='group', height=480, plot_bgcolor='#F9F9F9')
+            if unit == 'µs':
+                log_axis(fig, 'y', all_vals, f"{param} (µs, log scale)")
+                scale_note = ("Times span several orders of magnitude across platforms, so the "
+                              "axis is logarithmic.")
+            elif unit == '%':
+                linear_axis(fig, 'y', f"{param} (%)", suffix='%')
+                scale_note = "Percentages are drawn on a linear axis."
+            else:
+                linear_axis(fig, 'y', f"{param} ({unit})")
+                scale_note = f"{param} is drawn on a linear axis in {unit}."
+            st.plotly_chart(fig, use_container_width=True)
+            counts = ", ".join(f"{g}: {len(groups[g][1])}" for g in groups)
+            st.caption(f"{scale_note} Points per group — {counts}. With few points in a group, "
+                       "the box shows the individual values rather than a trend.")
+        else:
+            st.info(f"No Algorithms & Noise entry reports {param} for this selection.")
 
 
 # Column name to look up in the hardware databases (Photonics.xlsx has a longer header)
