@@ -1784,6 +1784,23 @@ def _twin_whatif(model, hw, s, r, wkey):
     st.caption(" ".join(msgs))
 
 
+def _twin_methodology():
+    """The methodology note (twin_methodology.md), rendered with math, plus its PDF."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    pdf = os.path.join(here, 'twin_methodology.pdf')
+    if os.path.exists(pdf):
+        with open(pdf, 'rb') as f:
+            st.download_button("⬇️ Download as PDF", f.read(),
+                               file_name="Digital_Twin_Shor_Methodology.pdf",
+                               mime="application/pdf", key="tw_method_pdf")
+    md = os.path.join(here, 'twin_methodology.md')
+    if not os.path.exists(md):
+        st.warning("The methodology file (twin_methodology.md) is missing from the app folder.")
+        return
+    with open(md, encoding='utf-8') as f:
+        st.markdown(f.read())
+
+
 def page_digital_twin(dm: DataManager):
     st.title("🧬 Digital Twin — Shor Resource Estimation")
     st.markdown(
@@ -1814,7 +1831,7 @@ def page_digital_twin(dm: DataManager):
 
     cands = tw.hardware_candidates(dm, platform)
     tabs = st.tabs(["Twin & Results", "What-If", "Validation", "Model & Assumptions",
-                    "All Papers Overview"])
+                    "All Papers Overview", "📄 Methodology (paper)"])
 
     with tabs[0]:
         st.subheader("1. Problem and model settings")
@@ -1935,6 +1952,9 @@ def page_digital_twin(dm: DataManager):
                    "Algorithms & Noise database. Different papers use different architectures and "
                    "assumptions, so compare platforms with care — the Validation tab of each paper "
                    "shows how well its calculation is reproduced.")
+
+    with tabs[5]:
+        _twin_methodology()
 
 
 # ─── Platform Ranking ─────────────────────────────────────────────────────────
