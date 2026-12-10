@@ -34,8 +34,14 @@ from lib_data import (
     runtime_hours, int_text, int_value, norm_title,
 )
 from write_to_db_web import write_paper
+import importlib
 import twin_shor as tw
 import platform_compare as pc
+# Streamlit Cloud keeps imported modules in memory between reruns, so after a GitHub
+# upload an old twin_shor / platform_compare can stay loaded. Reload them every run so
+# the site always uses the files that are in the repository.
+tw = importlib.reload(tw)
+pc = importlib.reload(pc)
 
 # The site shows only the four hardware platforms — never "Generic" (user decision,
 # 2026-12-06). Set here as well, so it holds even if the server keeps an older lib_data.
