@@ -31,10 +31,11 @@ from lib_data import (
     algorithm_group,
     ALGO_INSTRUCTIONS_PATH, NO_ALGORITHM, ALGO_PLATFORMS, DATA_TYPES, ALGO_HW_COLS,
     ALGO_PHOTONIC_COLS, ALGO_NOISE_UNITS, is_empty, parse_plain, noise_value,
-    runtime_hours, int_text, int_value,
+    runtime_hours, int_text, int_value, norm_title,
 )
 from write_to_db_web import write_paper
 import twin_shor as tw
+import platform_compare as pc
 
 # The site shows only the four hardware platforms — never "Generic" (user decision,
 # 2026-12-06). Set here as well, so it holds even if the server keeps an older lib_data.
@@ -1541,9 +1542,6 @@ def page_add_paper(dm: DataManager):
 
 # ─── Digital Twin (Shor) ──────────────────────────────────────────────────────
 
-TWIN_N_BITS = [512, 1024, 1536, 2048, 3072, 4096]
-
-
 def _fmt_param(key, v):
     if v is None:
         return '—'
@@ -1551,6 +1549,8 @@ def _fmt_param(key, v):
         return f"{v:.4f}".rstrip('0').rstrip('.') + '%'
     if v < 1:
         return f"{v * 1000:g} ns"
+    if v >= 1e6:
+        return f"{v / 1e6:g} s"
     if v >= 1000:
         return f"{v / 1000:g} ms"
     return f"{v:g} µs"
@@ -1561,9 +1561,9 @@ def _short(text, n=60):
     return text if len(text) <= n else text[:n - 1] + '…'
 
 
-def _twin_param_picker(key, cands):
-    """One hardware parameter: best reported value (default), any database value,
-    the reference paper's assumption, or a manual (hypothetical) value.
+def _twin_param_picker(key, cands, model, wkey):
+    """One hardware parameter: best reported value (default), any database value, the
+    reference paper's own assumption, or a manual (hypothetical) value.
     Returns (value, source dict)."""
     label = tw.HW_LABEL[key]
     best = tw.best_candidate(cands, key)
@@ -1574,364 +1574,516 @@ def _twin_param_picker(key, cands):
         sources.append(dict(best, kind='Best reported value in the database'))
     for c in cands.get(key, []):
         warn = ' ⚠ low score' if c['score'] < SCORE_WARN else ''
-        opts.append(f"{_fmt_param(key, c['value'])} — {_short(c['paper'], 45)} "
+        col = f" [{c['column']}]" if key == 't2' else ''
+        opts.append(f"{_fmt_param(key, c['value'])}{col} — {_short(c['paper'], 45)} "
                     f"({c['year']}) · score {c['score']}{warn}")
         sources.append(dict(c, kind='Database value'))
-    ref_v, ref_where = tw.REF_HW[key]
-    opts.append(f"Reference paper assumption: {_fmt_param(key, ref_v)} ({tw.REF_SHORT})")
-    sources.append({'value': ref_v, 'paper': tw.REF_TITLE, 'year': 2025, 'score': None,
-                    'db': 'Algorithms & Noise.xlsx', 'kind': f'Model assumption of the '
-                    f'reference paper — {ref_where}'})
+    if key in model.ref_hw:
+        ref_v, ref_where = model.ref_hw[key]
+        opts.append(f"Reference paper assumption: {_fmt_param(key, ref_v)} ({model.short})")
+        sources.append({'value': ref_v, 'paper': model.title, 'year': model.year, 'score': None,
+                        'db': 'Algorithms & Noise.xlsx',
+                        'kind': f"Assumption of the reference paper — {ref_where}"})
     opts.append("Manual value (hypothetical)")
     sources.append(None)
+    if not best:
+        st.caption(f"No usable *{label}* value in the database for this platform.")
 
     choice = st.selectbox(label, range(len(opts)), format_func=lambda i: opts[i],
-                          key=f"tw_sel_{key}")
+                          key=f"{wkey}_sel_{key}")
     src = sources[choice]
     if src is None:
-        start = best['value'] if best else ref_v
+        start = best['value'] if best else model.ref_hw.get(key, (1.0, ''))[0]
         if tw.HW_UNIT[key] == '%':
             v = st.number_input(f"{label} (%) — manual", min_value=50.0, max_value=99.9999,
                                 value=float(start), step=0.01, format="%.4f",
-                                key=f"tw_man_{key}")
+                                key=f"{wkey}_man_{key}")
         else:
             v = st.number_input(f"{label} (µs) — manual", min_value=0.001, value=float(start),
-                                step=1.0, format="%.3f", key=f"tw_man_{key}")
+                                step=1.0, format="%.3f", key=f"{wkey}_man_{key}")
         src = {'value': v, 'paper': '—', 'year': None, 'score': None, 'db': '—',
                'kind': 'Manual value entered on the site (hypothetical — not from a paper)'}
     return src['value'], src
 
 
+def _twin_settings(model, wkey, n_widget=True):
+    s = model.defaults()
+    if n_widget:
+        if len(model.n_options) > 1:
+            s['n_bits'] = st.select_slider("Number to factor — size n (bits)",
+                                           options=model.n_options, value=model.n_default,
+                                           key=f"{wkey}_n")
+        else:
+            st.markdown(f"**Number to factor:** n = {model.n_default} bits (the only size in "
+                        "this paper)")
+    if model.numeric_settings or model.choice_settings:
+        with st.expander("Model settings (advanced)"):
+            for k, label, d, opts in model.choice_settings:
+                s[k] = st.radio(label, list(opts), index=list(opts).index(d),
+                                format_func=lambda x, o=opts: o[x], key=f"{wkey}_{k}")
+            for k, label, d, mn, step, help_ in model.numeric_settings:
+                s[k] = st.number_input(label, min_value=mn, value=float(d), step=step,
+                                       help=help_, key=f"{wkey}_{k}")
+    return s
+
+
 def _twin_metrics(r):
     c = st.columns(4)
-    c[0].metric("Logical qubits (surface-code patches)", tw.format_count(r['logical_patches']))
-    c[1].metric("Code distance d", '—' if r['d'] is None else r['d'])
-    c[2].metric("Physical qubits (atoms)", tw.format_count(r['physical_qubits']))
-    c[3].metric("Estimated runtime", tw.format_duration(r['runtime_s']))
+    lq = r.get('logical_qubits')
+    c[0].metric("Logical qubits", tw.fmt_count(lq) if lq else '—')
+    c[1].metric("Code distance d", '—' if r.get('d') is None else r['d'])
+    c[2].metric("Physical qubits", tw.fmt_count(r.get('physical_qubits')))
+    c[3].metric("Estimated runtime", tw.fmt_time(r.get('runtime_s')))
 
 
-def _twin_steps(r):
-    m = r['model']
-    lines = [
-        f"1. **Physical error rate** p = 1 − F₂Q = {100 * r['e2q']:.4f}%"
-        + (f"; readout error = {100 * r['ero']:.4f}% → worst of the two: p = {100 * r['p_phys']:.4f}%"
-           if m['error_mode'] == 'worst' else ''),
-        f"2. **Threshold check** — effective threshold p_thres/(α+1) = 1%/(1 + 1/6) = "
-        f"{100 * r['p_th_eff']:.3f}%. p is {'below' if r['below_threshold'] else 'NOT below'} it.",
-        f"3. **QEC cycle time** t_cycle = 4·t₂Q + t_transport + max(t_readout, t_decode) = "
-        + " + ".join(f"{v:,.3g} µs" for v in r['cycle_parts_us'].values())
-        + f" = **{r['t_cycle_us']:,.1f} µs**",
-        f"4. **Logical operations** — 1.07×10⁶ lookup-additions × ({r['n_bits']}/2048)³ = "
-        f"{r['n_ops']:,.3g}; × {tw.CYCLES_PER_OP:.0f} QEC cycles each = {r['cycles']:,.3g} cycles",
-        f"5. **Runtime** = {r['cycles']:,.3g} cycles × {r['t_cycle_us']:,.1f} µs = "
-        f"{r['runtime_s']:,.3g} s = **{tw.format_duration(r['runtime_s'])}**",
-        f"6. **Logical patches** = 19×10⁶ / (2·27²−1) × ({r['n_bits']}/2048) = "
-        f"{r['logical_patches']:,.0f}",
-    ]
-    if r['below_threshold']:
-        lines += [
-            f"7. **Code distance** — smallest odd d with p_L(d) × patches × cycles ≤ ε = "
-            f"{100 * r['error_budget']:g}%, where p_L = 2·0.1·((α+1)·p/1%)^((d+1)/2): "
-            f"**d = {r['d']}** (p_L = {r['p_L']:.2e} per patch per round, expected logical "
-            f"errors in the run = {r['expected_errors']:.3f})",
-            f"8. **Physical qubits** = patches × (2d²−1) = {r['logical_patches']:,.0f} × "
-            f"{r['qubits_per_patch']:,} = **{tw.format_count(r['physical_qubits'])}**",
-        ]
-    st.markdown("\n".join(lines))
-
-
-def _twin_cycle_chart(r):
-    parts = r['cycle_parts_us']
+def _twin_parts_chart(parts, unit, title):
     fig = go.Figure(go.Bar(
         x=list(parts.values()), y=list(parts.keys()), orientation='h',
-        marker_color=['#9DB4D3', '#4C78A8', '#E45756'][:len(parts)],
-        text=[f"{v:,.3g} µs" for v in parts.values()], textposition='auto',
-        hovertemplate="%{y}: %{x:,.3g} µs<extra></extra>"))
-    fig.update_layout(height=220, margin=dict(l=10, r=10, t=10, b=40), showlegend=False)
-    linear_axis(fig, 'x', 'Time per QEC cycle (µs)')
+        marker_color=['#9DB4D3', '#4C78A8', '#E45756', '#72B7B2'][:len(parts)],
+        text=[f"{v:,.3g} {unit}" for v in parts.values()], textposition='auto',
+        hovertemplate="%{y}: %{x:,.3g} " + unit + "<extra></extra>"))
+    fig.update_layout(height=60 + 50 * len(parts), margin=dict(l=10, r=10, t=10, b=40),
+                      showlegend=False)
+    linear_axis(fig, 'x', title)
     fig.update_yaxes(autorange='reversed')
     st.plotly_chart(fig, use_container_width=True)
 
 
-WHATIF_PARAMS = {
-    'f2q': 'Two-qubit gate fidelity (%)',
-    'fro': 'Readout fidelity (%) — matters only in the "worst of" error mode',
-    't2q': 'Two-qubit gate time (µs)',
-    'tro': 'Readout time (µs)',
-    'ttr': 'Transport time (µs)',
-    'decode_us': 'Decoding time (µs, classical)',
-    'n_bits': 'Problem size n (bits)',
-}
+def _twin_status(r):
+    notes = r.get('notes', [])
+    if r['status'] == 'infeasible':
+        st.error("**Not feasible in this model.** " + " ".join(notes))
+    elif r['status'] == 'warn':
+        st.warning(" ".join(notes), icon="⚠️")
+    elif notes:
+        st.info(" ".join(notes), icon="ℹ️")
 
 
-def _twin_apply(hw, model, key, value):
-    hw2, m2 = dict(hw), dict(model)
-    if key in hw2:
-        hw2[key] = value
+def _twin_best_config(model, cands):
+    """Default twin configuration: best database value of every input, or the paper's own
+    assumption where the database has none. Returns (hw, missing keys)."""
+    hw, missing = {}, []
+    for k in model.inputs:
+        b = tw.best_candidate(cands, k)
+        if b:
+            hw[k] = b['value']
+        elif k in model.ref_hw:
+            hw[k] = model.ref_hw[k][0]
+            missing.append(k)
+        else:
+            hw[k] = None
+            missing.append(k)
+    return hw, missing
+
+
+def _twin_apply(hw, s, key, value):
+    hw2, s2 = dict(hw), dict(s)
+    (hw2 if key in hw2 else s2)[key] = value
+    return hw2, s2
+
+
+def _twin_whatif(model, hw, s, r, wkey):
+    st.markdown("Change **one** parameter of the twin configured in *Twin & Results* and "
+                "re-run the same calculation. Everything else stays as configured there.")
+    opts = {k: f"{tw.HW_LABEL[k]} ({tw.HW_UNIT[k]})" for k in model.inputs}
+    opts.update({k: label for k, label, *_ in model.numeric_settings})
+    if len(model.n_options) > 1:
+        opts['n_bits'] = 'Problem size n (bits)'
+    key = st.selectbox("Parameter to change", list(opts), format_func=lambda k: opts[k],
+                       key=f"{wkey}_wi_key")
+    base_v = hw[key] if key in hw else s[key]
+    if key == 'n_bits':
+        others = [n for n in model.n_options if n != base_v]
+        new_v = st.select_slider("New value", options=model.n_options, value=others[0],
+                                 key=f"{wkey}_wi_n")
+    elif key in tw.HW_UNIT and tw.HW_UNIT[key] == '%':
+        new_v = st.number_input("New value (%)", min_value=50.0, max_value=99.9999,
+                                value=float(min(99.99, base_v + (100 - base_v) / 2)),
+                                step=0.01, format="%.4f", key=f"{wkey}_wi_{key}")
     else:
-        m2[key] = value
-    return hw2, m2
+        new_v = st.number_input("New value", min_value=0.001, value=float(base_v) / 2,
+                                step=1.0, format="%.4g", key=f"{wkey}_wi_{key}")
+    hw2, s2 = _twin_apply(hw, s, key, new_v)
+    r2 = model.compute(hw2, s2)
+
+    def _row(name, f):
+        return {'Quantity': name, 'Twin (baseline)': f(r), 'What-If': f(r2)}
+
+    rows = [
+        {'Quantity': opts[key], 'Twin (baseline)': f"{base_v:g}", 'What-If': f"{new_v:g}"},
+        _row('Status', lambda x: {'ok': 'feasible in the model', 'warn': 'outside the paper\'s '
+                                  'validity', 'infeasible': 'NOT feasible'}[x['status']]),
+        _row('Code distance d', lambda x: '—' if x.get('d') is None else str(x['d'])),
+        _row('Cycle / pulse time', lambda x: f"{x['t_cycle_us']:,.4g} µs"),
+        _row('Physical qubits', lambda x: tw.fmt_count(x.get('physical_qubits'))),
+        _row('Runtime', lambda x: tw.fmt_time(x.get('runtime_s'))),
+    ]
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    if r.get('physical_qubits') and r2.get('physical_qubits') and r.get('runtime_s') and r2.get('runtime_s'):
+        st.markdown(f"**Effect of this one change:** physical qubits "
+                    f"×{r2['physical_qubits'] / r['physical_qubits']:.2f}, runtime "
+                    f"×{r2['runtime_s'] / r['runtime_s']:.2f}.")
+
+    st.markdown("**Sweep — the same parameter over a range**")
+    is_pct = key in tw.HW_UNIT and tw.HW_UNIT[key] == '%'
+    if key == 'n_bits':
+        xs = list(model.n_options)
+    elif is_pct:
+        xs = list(100 - np.logspace(np.log10(0.002), np.log10(1.5), 60))
+    else:
+        b = max(float(base_v), 1e-3)
+        xs = list(np.logspace(np.log10(b / 100), np.log10(b * 10), 60))
+    pts = []
+    for x in xs:
+        hx, sx = _twin_apply(hw, s, key, x)
+        rx = model.compute(hx, sx)
+        if rx['status'] != 'infeasible' and rx.get('runtime_s'):
+            pts.append((x, rx.get('physical_qubits'), rx['runtime_s'] / 3600))
+    if not pts:
+        st.warning("No point of this range is feasible in this model.")
+        return
+    xv = [100 - p[0] for p in pts] if is_pct else [p[0] for p in pts]
+    base_x = 100 - base_v if is_pct else base_v
+    x_title = (f"{tw.HW_LABEL[key].replace(' fidelity', '')} error = 100% − fidelity "
+               f"(%, log scale)" if is_pct else opts[key] + ('' if key == 'n_bits' else ' (log scale)'))
+    g1, g2 = st.columns(2)
+    for col, idx, title in ((g1, 1, 'Physical qubits'), (g2, 2, 'Runtime')):
+        ys = [p[idx] for p in pts]
+        fig = go.Figure(go.Scatter(x=xv, y=ys, mode='lines+markers' if key == 'n_bits' else 'lines',
+                                   line=dict(color='#4C78A8', width=2),
+                                   hovertemplate="%{x:.4g} → %{y:.3g}<extra></extra>"))
+        fig.add_vline(x=base_x, line_dash='dash', line_color='#E45756',
+                      annotation_text='twin', annotation_position='top')
+        if key == 'n_bits':
+            linear_axis(fig, 'x', x_title)
+        else:
+            log_axis(fig, 'x', xv, x_title)
+        if idx == 1:
+            log_axis(fig, 'y', ys, 'Physical qubits (log scale)')
+        else:
+            runtime_axis(fig, 'y', ys)
+        fig.update_layout(height=360, margin=dict(l=10, r=10, t=30, b=40), title=title,
+                          showlegend=False)
+        with col:
+            st.plotly_chart(fig, use_container_width=True)
+    flat_q = len({round(p[1] or 0, 3) for p in pts}) == 1
+    flat_t = len({round(p[2], 9) for p in pts}) == 1
+    msgs = ["Points that are not feasible in the model are left out."]
+    if flat_q:
+        msgs.append("This parameter does not change the qubit count in this paper's model.")
+    if flat_t:
+        msgs.append("This parameter does not change the runtime in this paper's model.")
+    if is_pct and not flat_q:
+        msgs.append("Steps in the qubit curve are code-distance steps (d changes by 2).")
+    st.caption(" ".join(msgs))
 
 
 def page_digital_twin(dm: DataManager):
     st.title("🧬 Digital Twin — Shor Resource Estimation")
     st.markdown(
-        "A **classical calculation** (no quantum simulation) that takes hardware parameters "
-        "**measured and published in the papers of this database** and estimates what it would "
-        "take to run Shor's algorithm on a neutral-atom quantum computer with those parameters: "
-        "how many qubits, how long, and what limits it.")
+        "A **classical calculation** (no quantum simulation). It takes hardware parameters "
+        "**measured and published in the papers of this database** and runs the resource "
+        "calculation of a **published Shor paper** on them: how many qubits, how long, and what "
+        "limits it. Every paper builds its computer differently, so every paper has its own "
+        "calculation, checked against that paper's own result (*Validation* tab).")
     st.info(
         "**The twin is a hypothetical device.** Its parameters can come from different papers — "
-        "each one was demonstrated, but never all together on one machine. Every value below "
-        "keeps its source. Results are valid only within the model and assumptions listed in "
-        "the *Model & Assumptions* tab.", icon="ℹ️")
+        "each one was demonstrated, but never all together on one machine. Every value keeps "
+        "its source. Results are valid only within the model and assumptions of the selected "
+        "paper (*Model & Assumptions* tab). Photonics is not included.", icon="ℹ️")
 
-    cands = tw.hardware_candidates(dm)
-    tabs = st.tabs(["Twin & Results", "What-If", "Validation", "Model & Assumptions"])
+    c1, c2 = st.columns([1, 2])
+    platform = c1.selectbox("Platform", tw.TWIN_PLATFORMS, key="tw_platform")
+    models = tw.MODELS_BY_PLATFORM[platform]
+    model = c2.selectbox(
+        "Reference paper (its calculation is used)", models,
+        format_func=lambda m: f"{m.short} — {_short(m.title, 70)}"
+                              + ('' if m.coverage == 'full' else '  · partial model'),
+        key=f"tw_model_{platform}")
+    wkey = f"tw_{model.key}"
+    st.caption(f"{model.summary}  ·  arXiv:{model.arxiv}  ·  "
+               + ("**Full model** — the paper's formulas are implemented." if model.coverage == 'full'
+                  else "**Partial model** — the paper does not give everything needed; see "
+                       "*Model & Assumptions* for what is and is not modelled."))
 
-    # ── Tab 1: configuration and results ──────────────────────────────────────
+    cands = tw.hardware_candidates(dm, platform)
+    tabs = st.tabs(["Twin & Results", "What-If", "Validation", "Model & Assumptions",
+                    "All Papers Overview"])
+
     with tabs[0]:
-        st.subheader("1. Problem")
-        c1, c2 = st.columns([2, 3])
-        with c1:
-            n_bits = st.select_slider("Number to factor — size n (bits)", options=TWIN_N_BITS,
-                                      value=2048, key="tw_n")
-        with c2:
-            st.caption("RSA keys are n-bit numbers; Shor's algorithm finds their prime factors. "
-                       "The reference paper analyses n = 2048 — other sizes are extrapolated.")
-            if n_bits != tw.ref('n_bits'):
-                st.warning(f"n = {n_bits} is an extrapolation from the paper's n = 2048 "
-                           "(see Model & Assumptions).", icon="⚠️")
-
-        st.subheader(f"2. Hardware — platform: {tw.TWIN_PLATFORM}")
+        st.subheader("1. Problem and model settings")
+        s = _twin_settings(model, wkey)
+        st.subheader(f"2. Hardware — {platform}")
         st.caption("Default for every parameter: the best value reported in the database with "
                    f"reliability score ≥ {SCORE_WARN}. Pick any other published value, the "
-                   "reference paper's assumption, or enter a manual (hypothetical) value.")
+                   "reference paper's own assumption, or a manual (hypothetical) value. Only the "
+                   "parameters this paper's calculation uses are shown.")
         hw, srcs = {}, {}
         cols = st.columns(2)
-        for i, (key, *_rest) in enumerate(tw.HW_PARAMS):
+        for i, key in enumerate(model.inputs):
             with cols[i % 2]:
-                hw[key], srcs[key] = _twin_param_picker(key, cands)
+                hw[key], srcs[key] = _twin_param_picker(key, cands, model, wkey)
+        r = model.compute(hw, s)
 
-        with st.expander("3. Model settings (advanced)"):
-            a, b, c = st.columns(3)
-            with a:
-                mode = st.radio("Physical error rate p used by the code",
-                                ['2q', 'worst'], key="tw_mode",
-                                format_func=lambda x: {'2q': '1 − two-qubit gate fidelity',
-                                                       'worst': 'worst of two-qubit gate and readout error'}[x])
-            with b:
-                eps = st.number_input("Total error budget ε (%)", min_value=0.1, max_value=50.0,
-                                      value=100 * tw.DEFAULT_MODEL['error_budget'], step=1.0,
-                                      key="tw_eps",
-                                      help="Allowed probability that the run fails. Default 10% "
-                                           "(90% success, as in Cain et al. 2026).") / 100.0
-            with c:
-                dec = st.number_input("Decoding time per round (µs)", min_value=0.1,
-                                      value=float(tw.ref('decode_time_us')), step=50.0,
-                                      key="tw_dec",
-                                      help="Classical decoder time — not a hardware value in the "
-                                           "database. Default 500 µs from the reference paper, Table I.")
-        model = {'n_bits': n_bits, 'error_budget': eps, 'decode_us': dec, 'error_mode': mode}
-        r = tw.estimate(hw, model)
-
-        st.subheader("4. Results")
-        if not r['below_threshold']:
-            need = 100 * (1 - r['p_th_eff'])
-            st.error(f"**Not feasible in this model.** The physical error rate p = "
-                     f"{100 * r['p_phys']:.3f}% is not below the error-correction threshold "
-                     f"{100 * r['p_th_eff']:.2f}%, so adding qubits cannot fix errors. "
-                     f"The two-qubit gate fidelity (and readout fidelity, in the 'worst of' mode) "
-                     f"must be above {need:.2f}%.")
-            _twin_metrics(r)
-        else:
-            _twin_metrics(r)
-            largest = tw.largest_demonstrated_qubits(dm)
-            f1, f2, f3 = st.columns(3)
-            with f1:
-                st.markdown("**Error rate vs. threshold**")
-                st.markdown(f"p = {100 * r['p_phys']:.3f}% — {r['p_th_eff'] / r['p_phys']:.1f}× "
-                            f"below the {100 * r['p_th_eff']:.2f}% threshold ✅")
-            with f2:
-                st.markdown("**Qubits vs. largest device in the database**")
-                if largest:
-                    gap = r['physical_qubits'] / largest[0]
-                    st.markdown(f"{tw.format_count(r['physical_qubits'])} needed vs. "
-                                f"{largest[0]:,} atoms used in *{_short(largest[1], 50)}* "
-                                f"({int(largest[2]) if largest[2] else ''}) → **×{gap:,.0f}** more")
-                else:
-                    st.markdown("No experimental qubit count in the database.")
-            with f3:
-                parts = r['cycle_parts_us']
-                lim = max(parts, key=parts.get)
-                st.markdown("**What limits the runtime**")
-                st.markdown(f"*{lim}* — {100 * parts[lim] / r['t_cycle_us']:.0f}% "
-                            f"of each {r['t_cycle_us']:,.0f} µs QEC cycle")
-            _twin_cycle_chart(r)
+        st.subheader("3. Results")
+        _twin_status(r)
+        _twin_metrics(r)
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            st.markdown("**Physical error rate**")
+            th = r.get('p_th')
+            st.markdown(f"p = {100 * r['p_phys']:.4f}%" + (
+                f" — threshold {100 * th:.2f}% → " + ("below ✅" if r['below_threshold'] else "NOT below ❌")
+                if th else ""))
+        with f2:
+            st.markdown("**Qubits vs. largest device in the database**")
+            largest = tw.largest_demonstrated_qubits(dm, platform)
+            if largest and r.get('physical_qubits'):
+                st.markdown(f"{tw.fmt_count(r['physical_qubits'])} needed vs. {largest[0]:,} "
+                            f"used in *{_short(largest[1], 50)}* ({largest[2] or ''}) → "
+                            f"**×{r['physical_qubits'] / largest[0]:,.0f}**")
+            else:
+                st.markdown("—")
+        with f3:
+            st.markdown("**What limits the runtime**")
+            st.markdown(r.get('limiting', '—'))
+        if r.get('cycle_parts_us'):
+            _twin_parts_chart(r['cycle_parts_us'], 'µs', 'Time per error-correction cycle (µs)')
+        if r.get('op_parts_s'):
+            _twin_parts_chart({k: v * 1e3 for k, v in r['op_parts_s'].items()}, 'ms',
+                              'Time per lookup-addition (ms)')
 
         st.markdown("**Hardware configuration of this twin**")
-        rows = []
-        for key, *_ in tw.HW_PARAMS:
-            s = srcs[key]
-            rows.append({'Parameter': tw.HW_LABEL[key], 'Value': _fmt_param(key, hw[key]),
-                         'Source paper': s['paper'], 'Year': s['year'] or '',
-                         'Score': '' if s['score'] is None else s['score'],
-                         'Database': s['db'], 'Kind': s['kind']})
+        rows = [{'Parameter': tw.HW_LABEL[k], 'Value': _fmt_param(k, hw[k]),
+                 'Source paper': srcs[k]['paper'], 'Year': srcs[k]['year'] or '',
+                 'Score': '' if srcs[k]['score'] is None else srcs[k]['score'],
+                 'Database': srcs[k]['db'], 'Kind': srcs[k]['kind']} for k in model.inputs]
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-        papers = {s['paper'] for s in srcs.values() if s['paper'] not in ('—', '')}
+        papers = {v['paper'] for v in srcs.values() if v['paper'] not in ('—', '')}
         if len(papers) > 1:
             st.caption(f"⚠️ Hypothetical combination: these values come from {len(papers)} "
                        "different papers and were never demonstrated together on one device.")
-        if mode == '2q':
-            st.caption("Readout fidelity is shown for reference; it enters the calculation only "
-                       "in the 'worst of' error mode (Model settings).")
-
+        if s.get('error_mode') == '2q' and 'fro' in model.inputs:
+            st.caption("Readout fidelity enters the calculation only in the 'worst of' error mode "
+                       "(Model settings).")
         with st.expander("Calculation steps (every intermediate value)"):
-            _twin_steps(r)
+            st.markdown("\n".join(f"{i}. {line}" for i, line in enumerate(r['steps'], 1)))
 
-    # ── Tab 2: What-If ─────────────────────────────────────────────────────────
     with tabs[1]:
-        st.markdown("Change **one** parameter of the twin from the *Twin & Results* tab and "
-                    "re-run the same calculation. Everything else stays as configured there.")
-        key = st.selectbox("Parameter to change", list(WHATIF_PARAMS),
-                           format_func=lambda k: WHATIF_PARAMS[k], key="tw_wi_key")
-        base_v = hw[key] if key in hw else model[key]
-        if key == 'n_bits':
-            new_v = st.select_slider("New value", options=TWIN_N_BITS,
-                                     value=1024 if base_v != 1024 else 4096, key="tw_wi_n")
-        elif key in ('f2q', 'fro'):
-            new_v = st.number_input("New value (%)", min_value=50.0, max_value=99.9999,
-                                    value=float(min(99.99, base_v + (100 - base_v) / 2)),
-                                    step=0.01, format="%.4f", key=f"tw_wi_{key}")
-        else:
-            new_v = st.number_input("New value (µs)", min_value=0.001, value=float(base_v) / 2,
-                                    step=1.0, format="%.3f", key=f"tw_wi_{key}")
-        hw2, m2 = _twin_apply(hw, model, key, new_v)
-        r2 = tw.estimate(hw2, m2)
+        _twin_whatif(model, hw, s, r, wkey)
 
-        def _row(name, f):
-            return {'Quantity': name, 'Twin (baseline)': f(r), 'What-If': f(r2)}
-
-        cmp_rows = [
-            {'Quantity': WHATIF_PARAMS[key], 'Twin (baseline)': f"{base_v:g}", 'What-If': f"{new_v:g}"},
-            _row('Below threshold?', lambda x: 'yes' if x['below_threshold'] else 'NO'),
-            _row('Code distance d', lambda x: '—' if x['d'] is None else str(x['d'])),
-            _row('QEC cycle time', lambda x: f"{x['t_cycle_us']:,.1f} µs"),
-            _row('Physical qubits', lambda x: tw.format_count(x['physical_qubits'])),
-            _row('Runtime', lambda x: tw.format_duration(x['runtime_s'])),
-        ]
-        st.dataframe(pd.DataFrame(cmp_rows), use_container_width=True, hide_index=True)
-        if r['below_threshold'] and r2['below_threshold']:
-            q = r2['physical_qubits'] / r['physical_qubits']
-            t = r2['runtime_s'] / r['runtime_s']
-            st.markdown(f"**Effect of this one change:** physical qubits ×{q:.2f}, runtime ×{t:.2f}.")
-
-        st.markdown("**Sweep — the same parameter over a range**")
-        if key == 'n_bits':
-            xs = list(range(256, 4097, 128))
-        elif key in ('f2q', 'fro'):
-            errs = np.logspace(np.log10(0.005), np.log10(100 * r['p_th_eff'] * 0.99), 60)
-            xs = list(100 - errs)
-        else:
-            xs = list(np.logspace(np.log10(max(base_v, 1e-3) / 100), np.log10(max(base_v, 1e-3) * 10), 60))
-        pts = []
-        for x in xs:
-            hx, mx = _twin_apply(hw, model, key, int(x) if key == 'n_bits' else x)
-            rx = tw.estimate(hx, mx)
-            if rx['below_threshold']:
-                pts.append((x, rx['physical_qubits'], rx['runtime_s'] / 3600))
-        if pts:
-            if key in ('f2q', 'fro'):
-                xv = [100 - p[0] for p in pts]
-                x_title = (f"{tw.HW_LABEL[key].replace(' fidelity', '')} error "
-                           f"= 100% − fidelity (%, log scale)")
-                base_x = 100 - base_v
-            else:
-                xv = [p[0] for p in pts]
-                x_title = WHATIF_PARAMS[key] + ('' if key == 'n_bits' else ' (log scale)')
-                base_x = base_v
-            g1, g2 = st.columns(2)
-            for col, idx, title in ((g1, 1, 'Physical qubits'), (g2, 2, 'Runtime')):
-                fig = go.Figure(go.Scatter(x=xv, y=[p[idx] for p in pts], mode='lines',
-                                           line=dict(color='#4C78A8', width=2),
-                                           hovertemplate="%{x:.4g} → %{y:.3g}<extra></extra>"))
-                fig.add_vline(x=base_x, line_dash='dash', line_color='#E45756',
-                              annotation_text='twin', annotation_position='top')
-                if key != 'n_bits':
-                    log_axis(fig, 'x', xv, x_title)
-                else:
-                    linear_axis(fig, 'x', x_title)
-                if idx == 1:
-                    log_axis(fig, 'y', [p[1] for p in pts], 'Physical qubits (log scale)')
-                else:
-                    runtime_axis(fig, 'y', [p[2] for p in pts])
-                fig.update_layout(height=360, margin=dict(l=10, r=10, t=30, b=40),
-                                  title=title, showlegend=False)
-                with col:
-                    st.plotly_chart(fig, use_container_width=True)
-            st.caption("Steps in the qubit curve are code-distance steps (d changes by 2). "
-                       "Points where p is not below threshold are left out."
-                       + (" In this model fidelity changes only the code distance (qubits), not "
-                          "the runtime: with transversal gates the number of QEC rounds per "
-                          "operation does not depend on d." if key in ('f2q', 'fro') else ""))
-        else:
-            st.warning("No point of this range is below the error-correction threshold.")
-
-    # ── Tab 3: Validation ──────────────────────────────────────────────────────
     with tabs[2]:
-        vhw, vr = tw.validation()
-        st.markdown(
-            f"**Check of the calculation against its scientific source.** The model is run with "
-            f"the reference paper's own assumptions (0.1% physical error, Table I timescales, "
-            f"n = 2048) and compared with the paper's published result.  \n"
-            f"Reference: *{tw.REF_TITLE}* ({tw.REF_SHORT}, arXiv:2505.15907) — the same paper "
-            f"is a row of the Algorithms & Noise database.")
-        diff = lambda a, b: f"{100 * (a - b) / b:+.0f}%"
-        vrows = [
-            {'Quantity': 'QEC cycle time', 'Paper': '1 ms', 'Twin model': f"{vr['t_cycle_us'] / 1000:.3f} ms",
-             'Difference': diff(vr['t_cycle_us'], 1000)},
-            {'Quantity': 'Runtime', 'Paper': '5.6 days', 'Twin model': tw.format_duration(vr['runtime_s']),
-             'Difference': diff(vr['runtime_s'], 5.6 * 86400)},
-            {'Quantity': 'Code distance d', 'Paper': '27', 'Twin model': str(vr['d']),
-             'Difference': f"{vr['d'] - 27:+d}"},
-            {'Quantity': 'Physical qubits', 'Paper': '19 million',
-             'Twin model': tw.format_count(vr['physical_qubits']),
-             'Difference': diff(vr['physical_qubits'], 19e6)},
-        ]
-        st.dataframe(pd.DataFrame(vrows), use_container_width=True, hide_index=True)
-        p27 = 2 * tw.ref('C') * ((tw.ref('alpha') + 1) * tw.ref('p_phys') / tw.ref('p_thres')) ** 14
-        eps27 = p27 * vr['logical_patches'] * vr['cycles']
-        st.markdown(
-            f"**Gap and why.** The runtime is reproduced. The code distance comes out one step "
-            f"higher (d = {vr['d']} instead of 27), so the qubit count is higher. At d = 27 the "
-            f"model expects {eps27:.2f} logical errors over the whole run, just above the 10% "
-            f"budget. The paper does not state its total error budget, and it adds up the error "
-            f"of each gadget separately (Eq. 4 per operation), while the twin uses one uniform "
-            f"rate per patch per round. With a budget of ε ≥ {100 * eps27:.0f}% the model gives "
-            f"exactly d = 27 and 19 million qubits. So the twin is **slightly conservative** "
-            f"(about one code-distance step) at the reference point.")
-        st.caption("Partly circular by design: the number of operations, cycles per operation and "
-                   "patches are taken from this paper, so this check confirms the error/code-"
-                   "distance part of the model and the cycle-time model, not the algorithm "
-                   "compilation itself.")
+        rows, text = model.validation()
+        st.markdown(f"**Check of the calculation against its source:** *{model.title}* "
+                    f"({model.short}, arXiv:{model.arxiv}). The calculation is run with the "
+                    "paper's own assumptions and compared with the results the paper publishes.")
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.markdown(text)
 
-    # ── Tab 4: model and assumptions ──────────────────────────────────────────
     with tabs[3]:
         st.markdown("**Flow of the twin:** 1. Problem (n bits) → 2. Hardware from the database → "
-                    "3. Model (surface code, transversal architecture) → 4. Resource engine → "
-                    "5. Results & What-If")
-        st.markdown("**Assumptions and formulas**")
-        st.dataframe(pd.DataFrame(tw.ASSUMPTIONS, columns=['Item', 'What the model does']),
+                    "3. Reference paper's model → 4. Resource calculation → 5. Results & What-If")
+        st.markdown(f"**{model.short}** — {model.summary}")
+        st.markdown("**Numbers and formulas taken from the paper**")
+        st.dataframe(pd.DataFrame(model.reference, columns=['Quantity', 'Value / formula',
+                                                            'Where in the paper']),
                      use_container_width=True, hide_index=True)
-        st.markdown(f"**Numbers taken from the reference paper** — *{tw.REF_TITLE}*")
-        st.dataframe(pd.DataFrame(
-            [{'Quantity': k, 'Value': f"{v:g}", 'Where in the paper': w}
-             for k, (v, w) in tw.REFERENCE.items()]),
-            use_container_width=True, hide_index=True)
-        st.markdown("**Hardware values** come only from the project databases "
-                    f"(`{tw.TWIN_PLATFORM}.xlsx` and Experimental rows of `Algorithms & Noise.xlsx`). "
-                    "Nothing is filled in from outside the database; a manual value is always "
-                    "labelled as hypothetical.")
+        st.markdown("**Assumptions of the twin**")
+        st.dataframe(pd.DataFrame(model.assumptions, columns=['Item', 'What the twin does']),
+                     use_container_width=True, hide_index=True)
+        st.markdown(f"**Hardware values** come only from the project databases (`{platform}.xlsx` "
+                    "and Experimental rows of `Algorithms & Noise.xlsx`). Nothing is filled in from "
+                    "outside the database; a manual value is always labelled as hypothetical.")
+
+    with tabs[4]:
+        st.markdown("Every Shor paper of the database that the twin implements, side by side: the "
+                    "paper's own published result, the twin run with the paper's assumptions "
+                    "(validation), and the twin run with the **best values in the database** for "
+                    "that platform.")
+        algo = dm.algo_df
+        rows = []
+        for m in tw.MODELS:
+            prow = algo[algo['Paper Title'].apply(norm_title) == norm_title(m.title)] \
+                if not algo.empty else pd.DataFrame()
+            paper_q = int_text(prow.iloc[0].get('Physical Qubits Required')) if not prow.empty else ''
+            paper_t = prow.iloc[0].get('Runtime') if not prow.empty else ''
+            mc = tw.hardware_candidates(dm, m.platform)
+            hwb, missing = _twin_best_config(m, mc)
+            if any(v is None for v in hwb.values()):
+                rb = None
+            else:
+                rb = m.compute(hwb, m.defaults())
+            rows.append({
+                'Platform': m.platform, 'Paper': m.short, 'Model': m.coverage,
+                'n (bits)': m.n_default,
+                'Paper: qubits': paper_q or '—',
+                'Paper: runtime': '—' if is_empty(paper_t) else paper_t,
+                'Twin, best DB values: qubits': tw.fmt_count(rb.get('physical_qubits')) if rb else '—',
+                'Twin, best DB values: runtime': tw.fmt_time(rb.get('runtime_s')) if rb else '—',
+                'Twin status': ({'ok': 'feasible', 'warn': 'outside paper validity',
+                                 'infeasible': 'not feasible'}[rb['status']] if rb else 'missing data'),
+                'Not in DB (paper value used)': ', '.join(tw.HW_LABEL[k] for k in missing) or '—',
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.caption("Paper values are the Physical Qubits Required / Runtime cells of the "
+                   "Algorithms & Noise database. Different papers use different architectures and "
+                   "assumptions, so compare platforms with care — the Validation tab of each paper "
+                   "shows how well its calculation is reproduced.")
+
+
+# ─── Platform Ranking ─────────────────────────────────────────────────────────
+
+def _rank_fmt(v, unit):
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return '—'
+    if unit == '%':
+        return f"{v:.3f}".rstrip('0').rstrip('.') + '%'
+    if v >= 1e6:
+        return f"{v / 1e6:.3g} s"
+    if v >= 1e3:
+        return f"{v / 1e3:.3g} ms"
+    if v < 1:
+        return f"{v * 1e3:.3g} ns"
+    return f"{v:.3g} µs"
+
+
+def page_ranking(dm: DataManager):
+    st.header("🏆 Platform Ranking — which platform is better, and in what")
+    st.markdown(
+        "For every parameter, each platform gets the **mean of all its values in the database**, "
+        "and the platforms are ranked by that mean (higher fidelity / coherence / efficiency is "
+        "better; shorter time is better). Median, best value and the number of papers are shown "
+        "next to it, so you can see how solid each ranking is.")
+    c1, c2, c3 = st.columns([1, 1, 2])
+    only_reliable = c1.checkbox(f"Only values with score ≥ {SCORE_WARN}", value=True, key='rk_score')
+    include_algo = c2.checkbox("Include values measured in algorithm papers", value=True,
+                               key='rk_algo',
+                               help="Experimental rows of Algorithms & Noise: device values measured "
+                                    "during an algorithm run. A paper is counted once per parameter.")
+    platforms = c3.multiselect("Platforms", PLATFORMS, default=PLATFORMS, key='rk_platforms')
+    if not platforms:
+        st.info("Select at least one platform.")
+        return
+    long_df = pc.collect(dm, include_algo=include_algo,
+                         min_score=SCORE_WARN if only_reliable else -99, platforms=platforms)
+    stats, ranking = pc.summarize(long_df, platforms)
+    if stats.empty:
+        st.info("No data for this selection.")
+        return
+
+    tabs = st.tabs(["Scorecard", "Parameter Detail", "Values Used"])
+
+    with tabs[0]:
+        st.subheader("Who leads in what")
+        wins = {p: [] for p in platforms}
+        for name, order in ranking.items():
+            if len(order) > 1:
+                wins[order[0]].append(name)
+        cols = st.columns(len(platforms))
+        compared = sum(1 for o in ranking.values() if len(o) > 1)
+        for col, p in zip(cols, platforms):
+            col.metric(PLATFORM_SHORT[p], f"{len(wins[p])} / {compared}",
+                       help="Number of parameters (with at least two platforms that have data) "
+                            "in which this platform has the best mean.")
+            col.caption(", ".join(wins[p]) or "—")
+
+        st.markdown("**Scorecard** — mean value (number of papers); 🥇 = best mean. "
+                    "Parameters where only one platform has data are not ranked.")
+        rows = []
+        for name, order in ranking.items():
+            unit = pc.PARAMS[name][2]
+            higher = pc.PARAMS[name][3]
+            row = {'Parameter': name, 'Better': 'higher' if higher else 'lower'}
+            sub = stats[stats['Parameter'] == name].set_index('Platform')
+            for p in platforms:
+                if p in sub.index:
+                    mark = '🥇 ' if (p == order[0] and len(order) > 1) else ''
+                    row[PLATFORM_SHORT[p]] = f"{mark}{_rank_fmt(sub.loc[p, 'Mean'], unit)} ({sub.loc[p, 'N']})"
+                else:
+                    row[PLATFORM_SHORT[p]] = '—'
+            row['Leader (by mean)'] = PLATFORM_SHORT[order[0]] if len(order) > 1 else 'not ranked'
+            thin = [PLATFORM_SHORT[p] for p in order if sub.loc[p, 'N'] < 3]
+            row['Based on < 3 papers'] = ', '.join(thin) or ''
+            rows.append(row)
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.caption("How to read it: the mean summarises everything reported for a platform, old "
+                   "and new papers alike. A platform with few papers (last column) can lead or "
+                   "trail by chance. Times are compared in µs; T₂ variants are separate parameters "
+                   "because they are measured differently.")
+
+    with tabs[1]:
+        names = list(ranking)
+        name = st.selectbox("Parameter", names, key='rk_param')
+        unit, higher = pc.PARAMS[name][2], pc.PARAMS[name][3]
+        sub = stats[stats['Parameter'] == name].sort_values('Rank')
+        pts = long_df[long_df['Parameter'] == name]
+        log_y = unit == 'µs'
+
+        fig = go.Figure()
+        for _, s in sub.iterrows():
+            p = s['Platform']
+            fig.add_trace(go.Bar(x=[PLATFORM_SHORT[p]], y=[s['Mean']], marker_color=PLATFORM_COLORS[p],
+                                 opacity=0.55, name=PLATFORM_SHORT[p], showlegend=False,
+                                 hovertemplate=f"{PLATFORM_SHORT[p]} mean: {_rank_fmt(s['Mean'], unit)}"
+                                               "<extra></extra>"))
+            pp = pts[pts['Platform'] == p]
+            fig.add_trace(go.Scatter(
+                x=[PLATFORM_SHORT[p]] * len(pp), y=pp['Value'], mode='markers', showlegend=False,
+                marker=dict(color=PLATFORM_COLORS[p], size=9, line=dict(color='black', width=0.7)),
+                customdata=[f"{_short(t, 60)} ({y})" for t, y in zip(pp['Paper'], pp['Year'])],
+                hovertemplate="%{customdata}<br>%{y:.4g} " + unit + "<extra></extra>"))
+        ylab = f"{name} ({unit})"
+        if log_y:
+            log_axis(fig, 'y', list(pts['Value']), ylab + ' — log scale')
+        else:
+            linear_axis(fig, 'y', ylab)
+        fig.update_layout(height=420, margin=dict(l=10, r=10, t=30, b=40), barmode='overlay',
+                          title=f"{name}: bar = mean, dots = individual papers "
+                                f"({'higher' if higher else 'lower'} is better)")
+        st.plotly_chart(fig, use_container_width=True)
+
+        tbl = pd.DataFrame([{
+            'Rank': int(s['Rank']), 'Platform': s['Platform'], 'Mean': _rank_fmt(s['Mean'], unit),
+            'Median': _rank_fmt(s['Median'], unit), 'Best': _rank_fmt(s['Best'], unit),
+            'Best — paper': s['Best paper'], 'Best — year': s['Best year'] or '',
+            'Papers': int(s['N']), 'Most recent year': s['Latest year'] or ''}
+            for _, s in sub.iterrows()])
+        st.dataframe(tbl, use_container_width=True, hide_index=True)
+        if len(sub) > 1:
+            by_median = sub.sort_values('Median', ascending=not higher)['Platform'].iloc[0]
+            by_best = sub.sort_values('Best', ascending=not higher)['Platform'].iloc[0]
+            leader = sub.iloc[0]['Platform']
+            note = f"**Leader by mean: {PLATFORM_SHORT[leader]}.**"
+            if by_median != leader or by_best != leader:
+                note += (f" Note: by median the leader is {PLATFORM_SHORT[by_median]}, and the "
+                         f"single best value is from {PLATFORM_SHORT[by_best]} — the ranking depends "
+                         "on how the values are summarised.")
+            st.markdown(note)
+
+        st.markdown("**When — values over time**")
+        fig2 = go.Figure()
+        for p in sub['Platform']:
+            pp = pts[(pts['Platform'] == p) & pts['Year'].notna()].sort_values('Year')
+            fig2.add_trace(go.Scatter(
+                x=pp['Year'], y=pp['Value'], mode='markers', name=PLATFORM_SHORT[p],
+                marker=dict(color=PLATFORM_COLORS[p], size=10, line=dict(color='black', width=0.7)),
+                customdata=[_short(t, 60) for t in pp['Paper']],
+                hovertemplate="%{customdata}<br>%{x}: %{y:.4g} " + unit + "<extra></extra>"))
+        year_axis(fig2, 'x', list(pts['Year'].dropna()))
+        if log_y:
+            log_axis(fig2, 'y', list(pts['Value']), ylab + ' — log scale')
+        else:
+            linear_axis(fig2, 'y', ylab)
+        fig2.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=40),
+                           legend=dict(orientation='h', y=-0.25))
+        st.plotly_chart(fig2, use_container_width=True)
+
+    with tabs[2]:
+        st.markdown("Every value used in the ranking (one per paper per parameter).")
+        show = long_df.copy()
+        show['Value'] = [_rank_fmt(v, pc.PARAMS[n][2]) for v, n in zip(show['Value'], show['Parameter'])]
+        st.dataframe(show.sort_values(['Parameter', 'Platform']), use_container_width=True,
+                     hide_index=True)
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
@@ -1942,7 +2094,7 @@ def main():
     page = st.sidebar.radio("Go to", [
         "Overview", "Parameter Explorer", "Technology Comparison",
         "Roadmap Over Time", "Trade-off / Benchmark", "Algorithms & Noise",
-        "Digital Twin (Shor)", "Add Paper (PDF)",
+        "Platform Ranking", "Digital Twin (Shor)", "Add Paper (PDF)",
     ])
     if st.sidebar.button("↺ Refresh data"):
         get_dm.clear()
@@ -1956,6 +2108,7 @@ def main():
         "Roadmap Over Time": page_roadmap,
         "Trade-off / Benchmark": page_tradeoff,
         "Algorithms & Noise": page_algorithms,
+        "Platform Ranking": page_ranking,
         "Digital Twin (Shor)": page_digital_twin,
         "Add Paper (PDF)": page_add_paper,
     }
